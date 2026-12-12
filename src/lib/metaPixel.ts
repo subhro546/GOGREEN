@@ -1,4 +1,4 @@
-export const META_PIXEL_ID = "1510905914265820";
+export const META_PIXEL_ID = "1619362746884537";
 
 type FbqFn = {
   (command: "init", pixelId: string): void;
