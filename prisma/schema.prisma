@@ -62,17 +62,20 @@ model Product {
 }
 
 model Order {
-  id              String      @id @default(cuid())
-  userId          String
-  user            User        @relation(fields: [userId], references: [id])
-  totalAmount     Float
-  discount        Float       @default(0)
-  status          String      @default("PENDING") // PENDING, SHIPPED, DELIVERED, CANCELLED
-  shippingAddress String
-  razorpayOrderId String?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-  items           OrderItem[]
+  id               String      @id @default(cuid())
+  userId           String
+  user             User        @relation(fields: [userId], references: [id])
+  totalAmount      Float
+  discount         Float       @default(0)
+  status           String      @default("PENDING") // PENDING, APPROVED, PAID, SHIPPED, DELIVERED, CANCELLED
+  shippingAddress  String
+  razorpayOrderId  String?
+  shippingProvider String?
+  awbNumber        String?
+  shippedAt        DateTime?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  items            OrderItem[]
 }
 
 model OrderItem {

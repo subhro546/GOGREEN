@@ -17,6 +17,7 @@ export default async function AdminOrders() {
   // Serialize Date objects to strings to pass them safely from Server to Client component
   const serializedOrders = orders.map((order) => ({
     ...order,
+    shippedAt: order.shippedAt ? order.shippedAt.toISOString() : null,
     createdAt: order.createdAt.toISOString(),
     updatedAt: order.updatedAt.toISOString(),
     items: order.items.map((item) => ({

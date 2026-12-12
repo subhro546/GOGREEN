@@ -1,8 +1,33 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
+import {
+  FaCheckCircle,
+  FaExclamationCircle,
+  FaPrint,
+  FaSearch,
+  FaSpinner,
+  FaTimes,
+  FaTruck,
+  FaExternalLinkAlt,
+  FaEdit,
+} from "react-icons/fa";
 import UpdateOrderStatus from "./UpdateOrderStatus";
+import ShippingDetailsModal from "./ShippingDetailsModal";
+import { BulkConfirmModal, BulkShipmentModal } from "./BulkOrderModals";
+import CopyTrackingButton from "../CopyTrackingButton";
+import {
+  formatDisplayOrderId,
+  getCourierTrackingUrl,
+  ORDER_STATUSES,
+  OrderStatus,
+} from "../../src/lib/orderWorkflow";
+import {
+  buildPrintInvoicesDocument,
+  validateOrderForInvoice,
+} from "../../src/lib/invoiceGenerator";
+import type { BulkOrderActionResult } from "../../src/services/AdminOrderService";
 
 interface OrderItem {
   id: string;
@@ -43,19 +68,183 @@ interface Order {
   status: string;
   shippingAddress: string;
   razorpayOrderId: string | null;
+  shippingProvider?: string | null;
+  awbNumber?: string | null;
+  shippedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItem[];
 }
 
+interface ToastMessage {
+  type: "success" | "error";
+  text: string;
+}
+
+const STATUS_BADGE_CLASSES: Record<string, string> = {
+  PENDING: "bg-yellow-100 text-yellow-800 border border-yellow-200",
+  APPROVED: "bg-indigo-100 text-indigo-700 border border-indigo-200",
+  PAID: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+  SHIPPED: "bg-blue-100 text-blue-800 border border-blue-200",
+  DELIVERED: "bg-brand-secondary text-white",
+  CANCELLED: "bg-red-100 text-red-700 border border-red-200",
+};
+
+function printHtmlDocument(html: string): boolean {
+  const printWindow = window.open("", "_blank");
+  if (printWindow) {
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+    return true;
+  }
+
+  // Fallback to hidden iframe if browser popup blocker prevented window.open
+  try {
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      return false;
+    }
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    }, 60_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default function OrdersTable({ initialOrders }: { initialOrders: Order[] }) {
+  const [orders, setOrders] = useState<Order[]>(initialOrders);
   const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({});
   const [expandedProducts, setExpandedProducts] = useState<Record<string, boolean>>({});
   const [mounted, setMounted] = useState(false);
 
+  // Filter & Pagination states
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+
+  // Selection & Bulk Actions states
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkStatusTarget, setBulkStatusTarget] = useState<OrderStatus>("APPROVED");
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const [generatingInvoices, setGeneratingInvoices] = useState(false);
+  const [bulkConfirmState, setBulkConfirmState] = useState<{
+    isOpen: boolean;
+    action: "APPROVE" | "STATUS_UPDATE";
+    targetStatus: OrderStatus;
+  }>({ isOpen: false, action: "APPROVE", targetStatus: "APPROVED" });
+  const [bulkShipmentOpen, setBulkShipmentOpen] = useState(false);
+  const [bulkResult, setBulkResult] = useState<BulkOrderActionResult | null>(null);
+  const [invoiceErrors, setInvoiceErrors] = useState<{ orderId: string; reason: string }[]>([]);
+
+  // Single Shipment Modal state
+  const [shipmentModalOrder, setShipmentModalOrder] = useState<Order | null>(null);
+
+  // Toast feedback
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const masterCheckboxRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useEffect(() => {
+    setOrders(initialOrders);
+  }, [initialOrders]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 5000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const showToast = (type: "success" | "error", text: string) => {
+    setToast({ type, text });
+  };
+
+  // Filtered & paginated orders
+  const filteredOrders = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return orders.filter((order) => {
+      if (statusFilter !== "ALL" && order.status.toUpperCase() !== statusFilter) {
+        return false;
+      }
+      if (!query) return true;
+      const displayId = formatDisplayOrderId(order.id).toLowerCase();
+      return (
+        displayId.includes(query) ||
+        order.id.toLowerCase().includes(query) ||
+        (order.user.name || "").toLowerCase().includes(query) ||
+        order.user.email.toLowerCase().includes(query) ||
+        (order.awbNumber || "").toLowerCase().includes(query) ||
+        (order.shippingProvider || "").toLowerCase().includes(query)
+      );
+    });
+  }, [orders, searchQuery, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const currentPageOrders = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredOrders.slice(start, start + pageSize);
+  }, [filteredOrders, safePage, pageSize]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedOrders = useMemo(
+    () => orders.filter((o) => selectedSet.has(o.id)),
+    [orders, selectedSet]
+  );
+
+  const pageOrderIds = useMemo(() => currentPageOrders.map((o) => o.id), [currentPageOrders]);
+  const allOnPageSelected =
+    pageOrderIds.length > 0 && pageOrderIds.every((id) => selectedSet.has(id));
+  const someOnPageSelected =
+    pageOrderIds.some((id) => selectedSet.has(id)) && !allOnPageSelected;
+
+  useEffect(() => {
+    if (masterCheckboxRef.current) {
+      masterCheckboxRef.current.indeterminate = someOnPageSelected;
+    }
+  }, [someOnPageSelected]);
+
+  const toggleSelectOrder = (orderId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  };
+
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      const pageSet = new Set(pageOrderIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageOrderIds])));
+    }
+  };
 
   const toggleExpand = (orderId: string) => {
     setExpandedOrders((prev) => ({
@@ -65,638 +254,933 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
   };
 
   const toggleProductExpand = (itemId: string, e: React.MouseEvent) => {
-    e.stopPropagation(); // Avoid closing the parent order details card
+    e.stopPropagation();
     setExpandedProducts((prev) => ({
       ...prev,
       [itemId]: !prev[itemId],
     }));
   };
 
+  const mergeUpdatedOrder = (updated: Record<string, unknown>) => {
+    const updatedId = String(updated.id || "");
+    if (!updatedId) return;
+    setOrders((prev) =>
+      prev.map((order) =>
+        order.id === updatedId
+          ? {
+              ...order,
+              status: typeof updated.status === "string" ? updated.status : order.status,
+              shippingProvider:
+                updated.shippingProvider !== undefined
+                  ? (updated.shippingProvider as string | null)
+                  : order.shippingProvider,
+              awbNumber:
+                updated.awbNumber !== undefined
+                  ? (updated.awbNumber as string | null)
+                  : order.awbNumber,
+              shippedAt:
+                updated.shippedAt !== undefined
+                  ? (updated.shippedAt as string | null)
+                  : order.shippedAt,
+              updatedAt:
+                typeof updated.updatedAt === "string" ? updated.updatedAt : new Date().toISOString(),
+            }
+          : order
+      )
+    );
+  };
+
+  const executeBulkAction = async (params: {
+    action: "APPROVE" | "STATUS_UPDATE";
+    targetStatus: OrderStatus;
+    shipments?: Record<string, { shippingProvider: string; awbNumber: string }>;
+  }) => {
+    if (bulkSubmitting || selectedIds.length === 0) return;
+
+    setBulkSubmitting(true);
+    setBulkResult(null);
+    const idempotencyKey =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `bulk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    try {
+      const res = await fetch("/api/admin/orders/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: params.action,
+          targetStatus: params.targetStatus,
+          orderIds: selectedIds,
+          shipments: params.shipments,
+          idempotencyKey,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        showToast("error", data.message || "Bulk update failed");
+        return;
+      }
+
+      const result = data as BulkOrderActionResult;
+      if (Array.isArray(result.updatedOrders)) {
+        for (const updated of result.updatedOrders) {
+          mergeUpdatedOrder(updated);
+        }
+      }
+
+      setBulkResult(result);
+      setBulkConfirmState((prev) => ({ ...prev, isOpen: false }));
+      setBulkShipmentOpen(false);
+      setSelectedIds([]);
+
+      if (result.updatedCount > 0 && result.failedCount === 0) {
+        showToast(
+          "success",
+          `Successfully updated ${result.updatedCount} order${result.updatedCount === 1 ? "" : "s"} to ${result.targetStatus}`
+        );
+      } else if (result.updatedCount > 0 && result.failedCount > 0) {
+        showToast(
+          "success",
+          `Updated ${result.updatedCount} order${result.updatedCount === 1 ? "" : "s"}; ${result.failedCount} skipped/failed.`
+        );
+      } else {
+        showToast(
+          "error",
+          `No orders were updated (${result.failedCount} ineligible). See details below.`
+        );
+      }
+    } catch {
+      showToast("error", "Network error while performing bulk update.");
+    } finally {
+      setBulkSubmitting(false);
+    }
+  };
+
   const printReceipt = (order: Order) => {
-    const isCod = order.razorpayOrderId?.startsWith("cod_");
-    const orderIdShort = order.id.toUpperCase().startsWith("GGN")
-      ? order.id.toUpperCase()
-      : order.id.slice(-8).toUpperCase();
-    
-    // Extract phone & address lines
-    const addressLines = order.shippingAddress ? order.shippingAddress.split("\n").map(l => l.trim()).filter(Boolean) : [];
-    const customerName = addressLines[0] || order.user.name || "Guest";
-    const addressBody = addressLines.slice(1).join("\n");
-
-    const formatDate = (dateInput: Date | string) => {
-      const date = new Date(dateInput);
-      const day = date.getDate();
-      const month = date.toLocaleString('en-US', { month: 'short' }).toUpperCase();
-      const year = date.getFullYear();
-      return `${day} ${month}, ${year}`;
-    };
-
-    // Calculate totals
-    let subtotal = 0;
-    order.items.forEach(item => {
-      subtotal += item.price * item.quantity;
-    });
-    
-    const codFee = isCod ? 49 : 0;
-    const shippingCharges = Math.max(0, order.totalAmount + (order.discount || 0) - subtotal - codFee);
-
-    const printWindow = window.open("", "_blank");
-    if (!printWindow) {
-      alert("Please allow popups to print receipts");
+    const check = validateOrderForInvoice(order);
+    if (!check.valid) {
+      showToast(
+        "error",
+        `Cannot generate invoice for #${formatDisplayOrderId(order.id)}: ${check.reason}`
+      );
       return;
     }
+    const { html } = buildPrintInvoicesDocument([order], window.location.origin);
+    const printed = printHtmlDocument(html);
+    if (!printed) {
+      showToast("error", "Please allow popups to print invoices.");
+    }
+  };
 
-    const itemsHtml = order.items.map(item => `
-      <tr>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: left; vertical-align: top;">
-          <strong>${item.product.name}</strong><br>
-          <span style="font-size: 10px; color: #666; font-weight: bold; margin-top: 5px; display: block; font-family: monospace;">HSN: 06029090</span>
-          <span style="font-size: 10px; color: #666; font-weight: bold; display: block; font-family: monospace;">SAC: 06029090</span>
-        </td>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: right; vertical-align: top;">₹${item.price.toFixed(2)}</td>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: center; vertical-align: top;">${item.quantity}</td>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: right; vertical-align: top;">₹${(item.price * item.quantity).toFixed(2)}</td>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: center; vertical-align: top;">IGST</td>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: center; vertical-align: top;">0%</td>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: right; vertical-align: top;">₹0.00</td>
-        <td style="padding: 10px; border: 1px solid #ccc; text-align: right; vertical-align: top; font-weight: bold;">₹${(item.price * item.quantity).toFixed(2)}</td>
-      </tr>
-    `).join("");
+  const handleBulkPrintInvoices = async () => {
+    if (generatingInvoices || selectedOrders.length === 0) return;
 
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Tax_Invoice_Order_${orderIdShort}</title>
-          <style>
-            body {
-              font-family: Arial, sans-serif;
-              color: #000;
-              margin: 0;
-              padding: 40px;
-              font-size: 12px;
-              line-height: 1.4;
-            }
-            .invoice-container {
-              max-width: 800px;
-              margin: 0 auto;
-              background: #fff;
-            }
-            .title-header {
-              text-align: center;
-              font-size: 24px;
-              font-weight: bold;
-              border-bottom: 2px solid #000;
-              padding-bottom: 8px;
-              margin-bottom: 25px;
-              letter-spacing: 0.5px;
-            }
-            .header-table {
-              width: 100%;
-              border-collapse: collapse;
-              margin-bottom: 25px;
-            }
-            .header-table td {
-              vertical-align: middle;
-              border: none;
-              padding: 0;
-            }
-            .logo-text {
-              font-size: 26px;
-              font-weight: bold;
-              color: #1b4332;
-              font-family: Georgia, serif;
-            }
-            .invoice-details {
-              text-align: right;
-              font-size: 13px;
-            }
-            .invoice-details table {
-              float: right;
-              border-collapse: collapse;
-            }
-            .invoice-details td {
-              padding: 3px 0;
-              text-align: right;
-            }
-            .invoice-details td.label {
-              font-weight: bold;
-              padding-right: 10px;
-            }
-            .address-section {
-              width: 100%;
-              border-collapse: collapse;
-              margin-bottom: 30px;
-              border-top: 1px solid #ccc;
-              border-bottom: 1px solid #ccc;
-            }
-            .address-col {
-              width: 33.33%;
-              padding: 15px 10px;
-              vertical-align: top;
-              box-sizing: border-box;
-            }
-            .address-title {
-              font-weight: bold;
-              font-size: 11px;
-              color: #444;
-              text-transform: uppercase;
-              margin-bottom: 8px;
-              letter-spacing: 0.5px;
-            }
-            .address-body {
-              font-size: 12px;
-              line-height: 1.4;
-              white-space: pre-wrap;
-            }
-            .items-table {
-              width: 100%;
-              border-collapse: collapse;
-              margin-bottom: 20px;
-            }
-            .items-table th {
-              background: #fafafa;
-              font-weight: bold;
-              text-align: center;
-              border: 1px solid #ccc;
-              padding: 10px;
-              font-size: 12px;
-            }
-            .items-table td {
-              border: 1px solid #ccc;
-              padding: 10px;
-              font-size: 12px;
-            }
-            .summary-container {
-              width: 100%;
-              margin-top: 15px;
-            }
-            .summary-table {
-              width: 320px;
-              float: right;
-              border-collapse: collapse;
-              margin-bottom: 30px;
-            }
-            .summary-table td {
-              padding: 8px 12px;
-              border: 1px solid #ccc;
-              font-size: 12px;
-            }
-            .summary-table td.label {
-              text-align: right;
-              font-weight: 500;
-            }
-            .summary-table td.value {
-              text-align: right;
-              font-weight: bold;
-              width: 110px;
-            }
-            .summary-table tr.total-row td {
-              background: #fafafa;
-              font-size: 14px;
-              font-weight: bold;
-            }
-            @media print {
-              body {
-                padding: 0;
-              }
-              .invoice-container {
-                max-width: 100%;
-              }
-              @page {
-                margin: 1.5cm;
-              }
-            }
-          </style>
-        </head>
-        <body>
-          <div class="invoice-container">
-            <div class="title-header">Tax Invoice</div>
-            
-            <table class="header-table">
-              <tr>
-                <td>
-                  <div class="logo-text">
-                    <span style="font-size: 28px;">🌿</span> GoGreen Nursery
-                  </div>
-                </td>
-                <td style="text-align: right;">
-                  <div class="invoice-details">
-                    <table>
-                      <tr>
-                        <td class="label">Invoice Number:</td>
-                        <td>GG-${orderIdShort}-INV</td>
-                      </tr>
-                      <tr>
-                        <td class="label">Order Number:</td>
-                        <td>${orderIdShort}</td>
-                      </tr>
-                      <tr>
-                        <td class="label">Order Date:</td>
-                        <td>${formatDate(order.createdAt)}</td>
-                      </tr>
-                    </table>
-                  </div>
-                </td>
-              </tr>
-            </table>
+    setGeneratingInvoices(true);
+    setInvoiceErrors([]);
 
-            <table class="address-section">
-              <tr>
-                <td class="address-col" style="border-right: 1px solid #eee;">
-                  <div class="address-title">Sold By</div>
-                  <div class="address-body"><strong>Shankar kumar Das</strong>
-3 kalinagar link road
-Kolkata - 700066
-West Bengal | IN
-<strong>GSTIN: 19AFBPD8393K1Z1</strong></div>
-                </td>
-                <td class="address-col" style="border-right: 1px solid #eee;">
-                  <div class="address-title">Billing Address</div>
-                  <div class="address-body"><strong>${customerName}</strong>
-${addressBody}</div>
-                </td>
-                <td class="address-col">
-                  <div class="address-title">Shipping Address</div>
-                  <div class="address-body"><strong>${customerName}</strong>
-${addressBody}</div>
-                </td>
-              </tr>
-            </table>
+    try {
+      const validOrders: Order[] = [];
+      const errors: { orderId: string; reason: string }[] = [];
 
-            <table class="items-table">
-              <thead>
-                <tr>
-                  <th rowspan="2" style="text-align: left; vertical-align: middle;">Product</th>
-                  <th rowspan="2" style="text-align: right; vertical-align: middle; width: 80px;">Unit Price</th>
-                  <th rowspan="2" style="text-align: center; vertical-align: middle; width: 40px;">Qty</th>
-                  <th rowspan="2" style="text-align: right; vertical-align: middle; width: 95px;">Taxable Amount</th>
-                  <th colspan="3" style="text-align: center; border-bottom: 1px solid #ccc; padding: 5px;">Tax</th>
-                  <th rowspan="2" style="text-align: right; vertical-align: middle; width: 95px;">Total</th>
-                </tr>
-                <tr>
-                  <th style="width: 50px; font-size: 11px; padding: 5px;">Name</th>
-                  <th style="width: 45px; font-size: 11px; padding: 5px;">Rate</th>
-                  <th style="width: 60px; font-size: 11px; padding: 5px;">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${itemsHtml}
-              </tbody>
-            </table>
+      // Validate in chunks so large batches do not freeze the browser main thread
+      for (let i = 0; i < selectedOrders.length; i++) {
+        const order = selectedOrders[i];
+        const validation = validateOrderForInvoice(order);
+        if (validation.valid) {
+          validOrders.push(order);
+        } else {
+          errors.push({
+            orderId: order.id,
+            reason: validation.reason || "Order data incomplete",
+          });
+        }
 
-            <div class="summary-container">
-              <table class="summary-table">
-                <tr>
-                  <td class="label">Sub Total:</td>
-                  <td class="value">₹${subtotal.toFixed(2)}</td>
-                </tr>
-                ${order.discount > 0 ? `
-                <tr>
-                  <td class="label">Coupon Discount:</td>
-                  <td class="value">- ₹${order.discount.toFixed(2)}</td>
-                </tr>
-                ` : ""}
-                ${shippingCharges > 0 ? `
-                <tr>
-                  <td class="label">Shipping Charges:</td>
-                  <td class="value">₹${shippingCharges.toFixed(2)}</td>
-                </tr>
-                ` : ""}
-                ${codFee > 0 ? `
-                <tr>
-                  <td class="label">Cash on Delivery Fee:</td>
-                  <td class="value">₹${codFee.toFixed(2)}</td>
-                </tr>
-                ` : ""}
-                <tr class="total-row">
-                  <td class="label">Total:</td>
-                  <td class="value">₹${order.totalAmount.toFixed(2)}</td>
-                </tr>
-              </table>
-            </div>
-          </div>
-          <script>
-            window.onload = function() {
-              window.print();
-              setTimeout(function() { window.close(); }, 500);
-            };
-          </script>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
+        if ((i + 1) % 20 === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+
+      setInvoiceErrors(errors);
+
+      if (validOrders.length === 0) {
+        showToast("error", "None of the selected orders have valid data to generate invoices.");
+        return;
+      }
+
+      // Yield once more before building combined multi-page HTML document
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const { html } = buildPrintInvoicesDocument(validOrders, window.location.origin);
+      const printed = printHtmlDocument(html);
+
+      if (!printed) {
+        showToast("error", "Could not open print preview. Please allow popups in your browser.");
+        return;
+      }
+
+      showToast(
+        errors.length > 0 ? "error" : "success",
+        errors.length > 0
+          ? `Prepared ${validOrders.length} invoice(s); ${errors.length} failed validation.`
+          : `Prepared ${validOrders.length} invoice${validOrders.length === 1 ? "" : "s"} for A4 printing.`
+      );
+    } catch {
+      showToast("error", "Failed to generate bulk invoices.");
+    } finally {
+      setGeneratingInvoices(false);
+    }
   };
 
   return (
-    <div className="space-y-6">
-      {initialOrders.length === 0 ? (
+    <div className="space-y-5">
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed top-5 right-5 z-50 max-w-md px-4 py-3 rounded-2xl shadow-xl border flex items-center gap-3 animate-fade-in ${
+            toast.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+              : "bg-red-50 border-red-200 text-red-900"
+          }`}
+        >
+          {toast.type === "success" ? (
+            <FaCheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <FaExclamationCircle className="w-4 h-4 text-red-600 shrink-0" />
+          )}
+          <span className="text-xs font-semibold flex-1">{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            className="text-current opacity-60 hover:opacity-100"
+          >
+            <FaTimes className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Search, Filter & Master Selection Controls */}
+      <div className="bg-white rounded-3xl border border-brand/10 shadow-sm p-4 space-y-3">
+        <div className="flex flex-col md:flex-row gap-3 md:items-center justify-between">
+          <div className="relative flex-1 max-w-md">
+            <FaSearch className="w-3.5 h-3.5 text-text-dark/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Search by Order ID, customer, email, courier or AWB..."
+              className="w-full pl-9 pr-4 py-2 rounded-xl border border-text-dark/15 text-xs sm:text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-secondary"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setCurrentPage(1);
+              }}
+              aria-label="Filter orders by status"
+              className="px-3 py-2 rounded-xl border border-text-dark/15 text-xs font-semibold bg-white"
+            >
+              <option value="ALL">All Statuses ({orders.length})</option>
+              {ORDER_STATUSES.map((st) => (
+                <option key={st} value={st}>
+                  {st} ({orders.filter((o) => o.status.toUpperCase() === st).length})
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value));
+                setCurrentPage(1);
+              }}
+              aria-label="Orders per page"
+              className="px-3 py-2 rounded-xl border border-text-dark/15 text-xs font-semibold bg-white"
+            >
+              <option value={10}>10 / page</option>
+              <option value={20}>20 / page</option>
+              <option value={50}>50 / page</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Master Checkbox Row */}
+        {currentPageOrders.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-brand/5 text-xs">
+            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none font-semibold text-text-dark/80">
+              <input
+                ref={masterCheckboxRef}
+                type="checkbox"
+                checked={allOnPageSelected}
+                onChange={toggleSelectAllOnPage}
+                aria-label="Select all orders on current page"
+                className="w-4 h-4 rounded border-gray-300 text-brand-secondary focus:ring-brand-secondary cursor-pointer"
+              />
+              <span>Select all on this page ({currentPageOrders.length})</span>
+            </label>
+
+            <div className="flex items-center gap-3 text-text-dark/60">
+              {selectedIds.length > 0 && (
+                <span className="font-bold text-brand-secondary">
+                  {selectedIds.length} order{selectedIds.length === 1 ? "" : "s"} selected
+                </span>
+              )}
+              <span>
+                Showing {(safePage - 1) * pageSize + 1}–
+                {Math.min(safePage * pageSize, filteredOrders.length)} of {filteredOrders.length}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bulk-Actions Toolbar (visible when 1+ orders selected) */}
+      {selectedIds.length > 0 && (
+        <div className="sticky top-3 z-30 bg-white/95 backdrop-blur-md rounded-2xl border-2 border-brand-secondary/30 shadow-lg p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 animate-fade-in">
+          <div className="flex items-center gap-3">
+            <span className="px-3 py-1 rounded-full bg-brand-secondary text-white text-xs font-bold">
+              {selectedIds.length} Selected
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-xs font-semibold text-text-dark/60 hover:text-text-dark underline"
+            >
+              Clear selection
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Bulk Approve */}
+            <button
+              type="button"
+              onClick={() =>
+                setBulkConfirmState({
+                  isOpen: true,
+                  action: "APPROVE",
+                  targetStatus: "APPROVED",
+                })
+              }
+              disabled={bulkSubmitting || generatingInvoices}
+              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors shadow-sm disabled:opacity-50"
+            >
+              Bulk Approve
+            </button>
+
+            {/* Bulk Status Update */}
+            <div className="flex items-center gap-1.5 bg-brand-hero/60 p-1 rounded-xl border border-brand/10">
+              <select
+                value={bulkStatusTarget}
+                onChange={(e) => setBulkStatusTarget(e.target.value as OrderStatus)}
+                aria-label="Bulk status target"
+                disabled={bulkSubmitting}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white border border-brand/10"
+              >
+                {ORDER_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  if (bulkStatusTarget === "SHIPPED") {
+                    setBulkShipmentOpen(true);
+                  } else {
+                    setBulkConfirmState({
+                      isOpen: true,
+                      action: "STATUS_UPDATE",
+                      targetStatus: bulkStatusTarget,
+                    });
+                  }
+                }}
+                disabled={bulkSubmitting || generatingInvoices}
+                className="px-3 py-1.5 rounded-lg bg-brand-secondary hover:bg-brand-topbar text-white text-xs font-bold transition-colors disabled:opacity-50"
+              >
+                Apply Status
+              </button>
+            </div>
+
+            {/* Print Invoices */}
+            <button
+              type="button"
+              onClick={handleBulkPrintInvoices}
+              disabled={generatingInvoices || bulkSubmitting}
+              className="px-3.5 py-2 rounded-xl bg-gray-900 hover:bg-gray-800 text-white text-xs font-bold transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {generatingInvoices ? (
+                <>
+                  <FaSpinner className="animate-spin w-3.5 h-3.5" />
+                  <span>Generating...</span>
+                </>
+              ) : (
+                <>
+                  <FaPrint className="w-3.5 h-3.5" />
+                  <span>Print Invoices ({selectedIds.length})</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Update Feedback Panel */}
+      {bulkResult && (
+        <div className="bg-white rounded-2xl border border-brand/15 shadow-sm p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-sm font-bold text-text-dark">
+              Bulk Operation Summary ({bulkResult.updatedCount} updated, {bulkResult.failedCount} failed)
+            </h4>
+            <button
+              type="button"
+              onClick={() => setBulkResult(null)}
+              aria-label="Close summary"
+              className="p-1 text-text-dark/50 hover:text-text-dark"
+            >
+              <FaTimes className="w-4 h-4" />
+            </button>
+          </div>
+
+          {bulkResult.succeeded.length > 0 && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+              <strong>Updated ({bulkResult.succeeded.length}):</strong>{" "}
+              {bulkResult.succeeded.map((s) => `#${s.displayOrderId}`).join(", ")} →{" "}
+              <span className="font-bold">{bulkResult.targetStatus}</span>
+            </div>
+          )}
+
+          {bulkResult.failed.length > 0 && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1.5">
+              <p className="font-bold">Failed / Skipped ({bulkResult.failed.length}):</p>
+              <ul className="space-y-1">
+                {bulkResult.failed.map((f) => (
+                  <li key={f.orderId} className="flex flex-wrap gap-1.5">
+                    <span className="font-mono font-bold">#{f.displayOrderId}:</span>
+                    <span>{f.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Invoice Generation Error Panel */}
+      {invoiceErrors.length > 0 && (
+        <div className="bg-red-50 rounded-2xl border border-red-200 p-4 space-y-2 text-xs text-red-900">
+          <div className="flex items-center justify-between">
+            <p className="font-bold">
+              Some invoices could not be generated ({invoiceErrors.length}):
+            </p>
+            <button
+              type="button"
+              onClick={() => setInvoiceErrors([])}
+              aria-label="Dismiss invoice errors"
+              className="text-red-700 hover:text-red-900"
+            >
+              <FaTimes className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <ul className="space-y-1">
+            {invoiceErrors.map((err) => (
+              <li key={err.orderId}>
+                <span className="font-mono font-bold">#{formatDisplayOrderId(err.orderId)}:</span>{" "}
+                {err.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Order Cards */}
+      {currentPageOrders.length === 0 ? (
         <div className="p-12 text-center text-text-dark/50 bg-white rounded-3xl border border-brand/5 shadow-sm">
           <span className="text-4xl mb-3 block">📦</span>
           <h3 className="text-lg font-bold text-brand-secondary">No customer orders found</h3>
-          <p className="text-xs text-text-dark/40 mt-1">Orders will appear here as customers complete checkout.</p>
+          <p className="text-xs text-text-dark/40 mt-1">
+            {orders.length > 0
+              ? "Try adjusting your search query or status filter."
+              : "Orders will appear here as customers complete checkout."}
+          </p>
         </div>
       ) : (
-        initialOrders.map((order) => {
-          const isExpanded = !!expandedOrders[order.id];
-          return (
-            <div
-              key={order.id}
-              className={`bg-white rounded-3xl border border-brand/10 shadow-sm hover:shadow-md transition-all duration-300 overflow-hidden ${
-                isExpanded ? "ring-2 ring-brand-secondary/15" : ""
-              }`}
-            >
-              {/* Card Header Info */}
+        <div className="space-y-4">
+          {currentPageOrders.map((order) => {
+            const isExpanded = !!expandedOrders[order.id];
+            const isSelected = selectedSet.has(order.id);
+            const trackingUrl = getCourierTrackingUrl(order.shippingProvider, order.awbNumber);
+            const displayId = formatDisplayOrderId(order.id);
+
+            return (
               <div
-                onClick={() => toggleExpand(order.id)}
-                className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 cursor-pointer hover:bg-brand-hero/20 transition-all select-none"
+                key={order.id}
+                className={`bg-white rounded-3xl border transition-all duration-300 overflow-hidden shadow-sm hover:shadow-md ${
+                  isSelected
+                    ? "border-brand-secondary ring-2 ring-brand-secondary/20"
+                    : isExpanded
+                    ? "border-brand/15 ring-2 ring-brand-secondary/15"
+                    : "border-brand/10"
+                }`}
               >
-                <div className="flex items-center gap-3">
-                  <span className="text-text-dark/50 shrink-0">
-                    {isExpanded ? (
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-brand-secondary" viewBox="0 0 20 20" fill="currentColor">
-                        <path fillRule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clipRule="evenodd" />
-                      </svg>
-                    ) : (
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-text-dark/40" viewBox="0 0 20 20" fill="currentColor">
-                        <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
-                      </svg>
-                    )}
-                  </span>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-mono font-bold text-sm text-text-dark">
-                        ORDER: #{order.id.toUpperCase().startsWith("GGN") ? order.id.toUpperCase() : order.id.slice(-8).toUpperCase()}
-                      </h4>
-                      <span className={`px-1.5 py-0.5 text-[9px] font-black rounded ${
-                        order.razorpayOrderId?.startsWith("cod_") 
-                          ? "bg-amber-100 text-amber-800 border border-amber-200" 
-                          : "bg-blue-100 text-blue-800 border border-blue-200"
-                      }`}>
-                        {order.razorpayOrderId?.startsWith("cod_") ? "COD" : "PREPAID"}
-                      </span>
+                {/* Card Header Info */}
+                <div
+                  onClick={() => toggleExpand(order.id)}
+                  className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 cursor-pointer hover:bg-brand-hero/20 transition-all select-none"
+                >
+                  <div className="flex items-center gap-3">
+                    {/* Row Checkbox */}
+                    <div onClick={(e) => e.stopPropagation()} className="shrink-0 flex items-center">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectOrder(order.id)}
+                        aria-label={`Select order #${displayId}`}
+                        className="w-4 h-4 rounded border-gray-300 text-brand-secondary focus:ring-brand-secondary cursor-pointer"
+                      />
                     </div>
-                    <p className="text-xs text-text-dark/50 mt-0.5">
-                      {mounted ? new Date(order.createdAt).toLocaleString() : ""}
-                    </p>
-                  </div>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between md:justify-end gap-x-6 gap-y-3">
-                  {/* Customer details info */}
-                  <div className="min-w-[150px]">
-                    <p className="font-bold text-xs sm:text-sm text-text-dark">{order.user.name || "Guest"}</p>
-                    <p className="text-[10px] sm:text-xs text-text-dark/50">{order.user.email}</p>
-                  </div>
+                    <span className="text-text-dark/50 shrink-0">
+                      {isExpanded ? (
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-brand-secondary" viewBox="0 0 20 20" fill="currentColor">
+                          <path fillRule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clipRule="evenodd" />
+                        </svg>
+                      ) : (
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-text-dark/40" viewBox="0 0 20 20" fill="currentColor">
+                          <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
+                        </svg>
+                      )}
+                    </span>
 
-                  {/* Status Badge */}
-                  <span
-                    className={`px-3 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase shrink-0 ${
-                      order.status === "DELIVERED"
-                        ? "bg-brand-secondary text-white"
-                        : order.status === "CANCELLED"
-                        ? "bg-red-100 text-red-700"
-                        : order.status === "APPROVED"
-                        ? "bg-indigo-100 text-indigo-700 border border-indigo-200"
-                        : "bg-yellow-100 text-yellow-700"
-                    }`}
-                  >
-                    {order.status}
-                  </span>
-
-                  {/* Total amount */}
-                  <span className="font-bold text-sm sm:text-base text-brand-secondary min-w-[80px] text-right">
-                    ₹{order.totalAmount.toFixed(2)}
-                  </span>
-
-                  {/* Inline update action dropdown */}
-                  <div onClick={(e) => e.stopPropagation()} className="shrink-0">
-                    <UpdateOrderStatus orderId={order.id} currentStatus={order.status} />
-                  </div>
-                </div>
-              </div>
-
-              {/* Vertically Stacked Order details */}
-              {isExpanded && (
-                <div className="p-6 bg-brand-hero/10 border-t border-brand/5 space-y-6 text-sm">
-                  
-                  {/* Stacked Row 1: Shipping & Customer Details */}
-                  <div className="space-y-3">
-                    <h5 className="font-heading font-bold text-brand-secondary text-base flex items-center gap-2 border-b border-brand/5 pb-2">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                      </svg>
-                      Shipping & Customer Address details
-                    </h5>
-                    <div className="space-y-2 text-text-dark/80 bg-white p-4 rounded-2xl border border-brand/5 shadow-sm">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                        <p><strong>Customer Name:</strong> {order.user.name || "Guest"}</p>
-                        <p><strong>Email Address:</strong> {order.user.email}</p>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-mono font-bold text-sm text-text-dark">
+                          ORDER: #{displayId}
+                        </h4>
+                        <span
+                          className={`px-1.5 py-0.5 text-[9px] font-black rounded ${
+                            order.razorpayOrderId?.startsWith("cod_")
+                              ? "bg-amber-100 text-amber-800 border border-amber-200"
+                              : "bg-blue-100 text-blue-800 border border-blue-200"
+                          }`}
+                        >
+                          {order.razorpayOrderId?.startsWith("cod_") ? "COD" : "PREPAID"}
+                        </span>
+                        {order.shippingProvider && order.awbNumber && (
+                          <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-mono">
+                            {order.shippingProvider} • {order.awbNumber}
+                          </span>
+                        )}
                       </div>
-                      <div className="pt-2 border-t border-brand/5">
-                        <p className="text-xs font-bold text-text-dark/50">Full Shipping Address:</p>
-                        <p className="mt-1 bg-brand-hero/30 p-3.5 rounded-xl font-sans text-xs whitespace-pre-wrap leading-relaxed select-text border border-brand/5 text-text-dark/80">
-                          {order.shippingAddress || "Not provided"}
-                        </p>
-                      </div>
+                      <p className="text-xs text-text-dark/50 mt-0.5">
+                        {mounted ? new Date(order.createdAt).toLocaleString() : ""}
+                      </p>
                     </div>
                   </div>
 
-                  {/* Stacked Row 2: Ordered Items List & Product Details Accordion */}
-                  <div className="space-y-3">
-                    <h5 className="font-heading font-bold text-brand-secondary text-base flex items-center gap-2 border-b border-brand/5 pb-2">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
-                      </svg>
-                      Order Items Summary (Click product row to toggle full details)
-                    </h5>
+                  <div className="flex flex-wrap items-center justify-between md:justify-end gap-x-6 gap-y-3">
+                    {/* Customer details info */}
+                    <div className="min-w-[150px]">
+                      <p className="font-bold text-xs sm:text-sm text-text-dark">{order.user.name || "Guest"}</p>
+                      <p className="text-[10px] sm:text-xs text-text-dark/50">{order.user.email}</p>
+                    </div>
 
-                    <div className="space-y-3">
-                      {order.items.map((item) => {
-                        const parsedImages = (() => {
-                          try {
-                            const parsed = JSON.parse(item.product.images);
-                            return Array.isArray(parsed) ? parsed : [];
-                          } catch {
-                            return [];
-                          }
-                        })();
-                        const firstImg = parsedImages[0] || "https://images.unsplash.com/photo-1502082553048-f009c37129b9?auto=format&fit=crop&w=500&q=80";
-                        const isProductExpanded = !!expandedProducts[item.id];
+                    {/* Status Badge */}
+                    <span
+                      className={`px-3 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase shrink-0 ${
+                        STATUS_BADGE_CLASSES[order.status.toUpperCase()] || "bg-gray-100 text-gray-700"
+                      }`}
+                    >
+                      {order.status}
+                    </span>
 
-                        return (
-                          <div
-                            key={item.id}
-                            className={`border rounded-2xl overflow-hidden bg-white shadow-sm transition-all duration-300 ${
-                              isProductExpanded ? "ring-2 ring-brand-secondary/10 border-brand-secondary/25" : "border-brand/5"
-                            }`}
-                          >
-                            {/* Expandable Product Header Row */}
-                            <div
-                              onClick={(e) => toggleProductExpand(item.id, e)}
-                              className="flex gap-4 p-4 items-center cursor-pointer hover:bg-brand-hero/25 transition-all select-none"
+                    {/* Total amount */}
+                    <span className="font-bold text-sm sm:text-base text-brand-secondary min-w-[80px] text-right">
+                      ₹{order.totalAmount.toFixed(2)}
+                    </span>
+
+                    {/* Inline update action dropdown */}
+                    <div onClick={(e) => e.stopPropagation()} className="shrink-0">
+                      <UpdateOrderStatus
+                        orderId={order.id}
+                        currentStatus={order.status}
+                        customerName={order.user.name}
+                        shippingProvider={order.shippingProvider}
+                        awbNumber={order.awbNumber}
+                        onRequestShipmentModal={() => setShipmentModalOrder(order)}
+                        onOrderUpdated={(updatedOrder, message) => {
+                          mergeUpdatedOrder(updatedOrder);
+                          showToast("success", message);
+                        }}
+                        onError={(msg) => showToast("error", msg)}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Vertically Stacked Order details */}
+                {isExpanded && (
+                  <div className="p-6 bg-brand-hero/10 border-t border-brand/5 space-y-6 text-sm">
+                    {/* Shipment & Tracking Info Section */}
+                    {(order.shippingProvider || order.awbNumber || order.status.toUpperCase() === "SHIPPED") && (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-brand/5 pb-2">
+                          <h5 className="font-heading font-bold text-brand-secondary text-base flex items-center gap-2">
+                            <FaTruck className="h-4 w-4 text-blue-600" />
+                            Shipment &amp; Courier Tracking Details
+                          </h5>
+                          {order.status.toUpperCase() === "SHIPPED" && (
+                            <button
+                              type="button"
+                              onClick={() => setShipmentModalOrder(order)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition-colors"
                             >
-                              {/* Product Thumbnail */}
-                              <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 border border-brand/10 bg-white">
-                                <img src={firstImg} alt={item.product.name} className="w-full h-full object-cover" />
-                              </div>
+                              <FaEdit className="w-3 h-3" />
+                              <span>Edit Shipping Details</span>
+                            </button>
+                          )}
+                        </div>
 
-                              {/* Simple Product Info */}
-                              <div className="flex-1 min-w-0">
-                                <h6 className="font-bold text-text-dark text-xs sm:text-sm truncate">{item.product.name}</h6>
-                                <p className="text-[10px] text-text-dark/50 mt-1 font-mono">
-                                  {item.product.sku ? `SKU: ${item.product.sku}` : "No SKU"} | {item.product.weight ? `Weight: ${item.product.weight} kg` : "No Weight"}
-                                </p>
-                              </div>
-
-                              {/* Price summary details */}
-                              <div className="text-right shrink-0 mr-2">
-                                <p className="font-bold text-brand-secondary text-xs sm:text-sm">₹{(item.quantity * item.price).toFixed(2)}</p>
-                                <p className="text-[9px] text-text-dark/50">
-                                  {item.quantity} × ₹{item.price.toFixed(2)}
-                                </p>
-                              </div>
-
-                              {/* Expanded Status Icon */}
-                              <span className="text-text-dark/40 shrink-0">
-                                {isProductExpanded ? (
-                                  <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-                                    <path fillRule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clipRule="evenodd" />
-                                  </svg>
-                                ) : (
-                                  <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-                                    <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
-                                  </svg>
-                                )}
+                        <div className="bg-white p-4 rounded-2xl border border-blue-100 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                          <div className="space-y-1 text-xs">
+                            <p>
+                              <strong className="text-text-dark/70">Courier Partner:</strong>{" "}
+                              <span className="font-bold text-text-dark">
+                                {order.shippingProvider || "Not specified"}
                               </span>
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <strong className="text-text-dark/70">AWB / Tracking No:</strong>
+                              <span className="font-mono font-bold text-text-dark bg-brand-hero/50 px-2 py-0.5 rounded border border-brand/10">
+                                {order.awbNumber || "Not specified"}
+                              </span>
+                              {order.awbNumber && <CopyTrackingButton awbNumber={order.awbNumber} />}
                             </div>
-
-                            {/* Full Product Specifications (Visible only when clicking on item) */}
-                            {isProductExpanded && (
-                              <div className="p-5 border-t border-brand/5 bg-brand-hero/10 space-y-4 text-xs animate-fade-in">
-                                <div>
-                                  <h6 className="font-bold text-text-dark mb-1">Product Description</h6>
-                                  <p className="text-text-dark/70 leading-relaxed font-sans">{item.product.description}</p>
-                                </div>
-
-                                {/* Full image list */}
-                                {parsedImages.length > 1 && (
-                                  <div>
-                                    <h6 className="font-bold text-text-dark mb-1.5">Product Images ({parsedImages.length})</h6>
-                                    <div className="flex gap-2 overflow-x-auto pb-1.5 scrollbar-thin">
-                                      {parsedImages.map((imgUrl, i) => (
-                                        <div key={i} className="w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-brand/10 bg-white">
-                                          <img src={imgUrl} alt={`Product spec thumbnail ${i}`} className="w-full h-full object-cover" />
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Specifications list matching single details view */}
-                                <div>
-                                  <h6 className="font-bold text-text-dark mb-2">Technical Specifications</h6>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 bg-white p-4 rounded-xl border border-brand/5">
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">SKU</span>
-                                      <span className="font-mono font-bold text-text-dark/80">{item.product.sku || "N/A"}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Weight</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.weight ? `${item.product.weight} kg` : "N/A"}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">MRP</span>
-                                      <span className="font-bold text-text-dark/80">
-                                        {item.product.mrp !== null && item.product.mrp !== undefined ? `₹${item.product.mrp.toFixed(2)}` : "N/A"}
-                                      </span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Shipping Charge</span>
-                                      <span className="font-bold text-text-dark/80">
-                                        {item.product.shippingCharge !== null && item.product.shippingCharge !== undefined ? `₹${item.product.shippingCharge.toFixed(2)}` : "N/A"}
-                                      </span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Plant Height</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.plantHeight ? `${item.product.plantHeight} inches` : "N/A"}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Plant Age</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.plantAge ? `${item.product.plantAge} years` : "N/A"}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Plant Type</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.plantType || "N/A"}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Maintenance Level</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.maintenance}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Pot Option</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.potIncluded}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Return Policy</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.returnable ? "Returnable" : "Non-Returnable"}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">COD Supported</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.sellWithCod ? "Yes" : "No"}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-brand/5 pb-1">
-                                      <span className="text-text-dark/50">Display</span>
-                                      <span className="font-bold text-text-dark/80">{item.product.isIndoor ? "Indoor" : "Outdoor"}</span>
-                                    </div>
-                                    {(item.product.length || item.product.width || item.product.height) && (
-                                      <div className="flex justify-between border-b border-brand/5 pb-1 sm:col-span-2">
-                                        <span className="text-text-dark/50">Package Dimensions</span>
-                                        <span className="font-bold text-text-dark/80">
-                                          {item.product.length || 0} × {item.product.width || 0} × {item.product.height || 0} cm
-                                        </span>
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
+                            {order.shippedAt && mounted && (
+                              <p className="text-text-dark/50">
+                                <strong>Shipped At:</strong>{" "}
+                                {new Date(order.shippedAt).toLocaleString()}
+                              </p>
                             )}
                           </div>
-                        );
-                      })}
+
+                          {trackingUrl && (
+                            <a
+                              href={trackingUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors shadow-sm shrink-0 self-start sm:self-center"
+                            >
+                              <span>Track Shipment</span>
+                              <FaExternalLinkAlt className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Stacked Row 1: Shipping & Customer Details */}
+                    <div className="space-y-3">
+                      <h5 className="font-heading font-bold text-brand-secondary text-base flex items-center gap-2 border-b border-brand/5 pb-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                        </svg>
+                        Shipping &amp; Customer Address details
+                      </h5>
+                      <div className="space-y-2 text-text-dark/80 bg-white p-4 rounded-2xl border border-brand/5 shadow-sm">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          <p><strong>Customer Name:</strong> {order.user.name || "Guest"}</p>
+                          <p><strong>Email Address:</strong> {order.user.email}</p>
+                        </div>
+                        <div className="pt-2 border-t border-brand/5">
+                          <p className="text-xs font-bold text-text-dark/50">Full Shipping Address:</p>
+                          <p className="mt-1 bg-brand-hero/30 p-3.5 rounded-xl font-sans text-xs whitespace-pre-wrap leading-relaxed select-text border border-brand/5 text-text-dark/80">
+                            {order.shippingAddress || "Not provided"}
+                          </p>
+                        </div>
+                      </div>
                     </div>
 
-                    {/* Order summary calculations */}
-                    <div className="mt-4 bg-white p-5 rounded-2xl border border-brand/5 shadow-sm space-y-3">
-                      <div className="flex justify-between text-xs text-text-dark/60 pb-2 border-b border-brand/5">
-                        <p><strong>Payment Info:</strong> {order.razorpayOrderId ? `Razorpay (${order.razorpayOrderId})` : "Mock checkout"}</p>
-                        <p><strong>Date Placed:</strong> {mounted ? new Date(order.createdAt).toLocaleString() : ""}</p>
+                    {/* Stacked Row 2: Ordered Items List & Product Details Accordion */}
+                    <div className="space-y-3">
+                      <h5 className="font-heading font-bold text-brand-secondary text-base flex items-center gap-2 border-b border-brand/5 pb-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
+                        </svg>
+                        Order Items Summary (Click product row to toggle full details)
+                      </h5>
+
+                      <div className="space-y-3">
+                        {order.items.map((item) => {
+                          const parsedImages = (() => {
+                            try {
+                              const parsed = JSON.parse(item.product.images);
+                              return Array.isArray(parsed) ? parsed : [];
+                            } catch {
+                              return [];
+                            }
+                          })();
+                          const firstImg =
+                            parsedImages[0] ||
+                            "https://images.unsplash.com/photo-1502082553048-f009c37129b9?auto=format&fit=crop&w=500&q=80";
+                          const isProductExpanded = !!expandedProducts[item.id];
+
+                          return (
+                            <div
+                              key={item.id}
+                              className={`border rounded-2xl overflow-hidden bg-white shadow-sm transition-all duration-300 ${
+                                isProductExpanded
+                                  ? "ring-2 ring-brand-secondary/10 border-brand-secondary/25"
+                                  : "border-brand/5"
+                              }`}
+                            >
+                              {/* Expandable Product Header Row */}
+                              <div
+                                onClick={(e) => toggleProductExpand(item.id, e)}
+                                className="flex gap-4 p-4 items-center cursor-pointer hover:bg-brand-hero/25 transition-all select-none"
+                              >
+                                <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 border border-brand/10 bg-white">
+                                  <img src={firstImg} alt={item.product.name} className="w-full h-full object-cover" />
+                                </div>
+
+                                <div className="flex-1 min-w-0">
+                                  <h6 className="font-bold text-text-dark text-xs sm:text-sm truncate">{item.product.name}</h6>
+                                  <p className="text-[10px] text-text-dark/50 mt-1 font-mono">
+                                    {item.product.sku ? `SKU: ${item.product.sku}` : "No SKU"} |{" "}
+                                    {item.product.weight ? `Weight: ${item.product.weight} kg` : "No Weight"}
+                                  </p>
+                                </div>
+
+                                <div className="text-right shrink-0 mr-2">
+                                  <p className="font-bold text-brand-secondary text-xs sm:text-sm">
+                                    ₹{(item.quantity * item.price).toFixed(2)}
+                                  </p>
+                                  <p className="text-[9px] text-text-dark/50">
+                                    {item.quantity} × ₹{item.price.toFixed(2)}
+                                  </p>
+                                </div>
+
+                                <span className="text-text-dark/40 shrink-0">
+                                  {isProductExpanded ? (
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                      <path fillRule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clipRule="evenodd" />
+                                    </svg>
+                                  ) : (
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                      <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
+                                    </svg>
+                                  )}
+                                </span>
+                              </div>
+
+                              {isProductExpanded && (
+                                <div className="p-5 border-t border-brand/5 bg-brand-hero/10 space-y-4 text-xs animate-fade-in">
+                                  <div>
+                                    <h6 className="font-bold text-text-dark mb-1">Product Description</h6>
+                                    <p className="text-text-dark/70 leading-relaxed font-sans">{item.product.description}</p>
+                                  </div>
+
+                                  {parsedImages.length > 1 && (
+                                    <div>
+                                      <h6 className="font-bold text-text-dark mb-1.5">Product Images ({parsedImages.length})</h6>
+                                      <div className="flex gap-2 overflow-x-auto pb-1.5 scrollbar-thin">
+                                        {parsedImages.map((imgUrl, i) => (
+                                          <div key={i} className="w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-brand/10 bg-white">
+                                            <img src={imgUrl} alt={`Product spec thumbnail ${i}`} className="w-full h-full object-cover" />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  <div>
+                                    <h6 className="font-bold text-text-dark mb-2">Technical Specifications</h6>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 bg-white p-4 rounded-xl border border-brand/5">
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">SKU</span>
+                                        <span className="font-mono font-bold text-text-dark/80">{item.product.sku || "N/A"}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Weight</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.weight ? `${item.product.weight} kg` : "N/A"}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">MRP</span>
+                                        <span className="font-bold text-text-dark/80">
+                                          {item.product.mrp !== null && item.product.mrp !== undefined ? `₹${item.product.mrp.toFixed(2)}` : "N/A"}
+                                        </span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Shipping Charge</span>
+                                        <span className="font-bold text-text-dark/80">
+                                          {item.product.shippingCharge !== null && item.product.shippingCharge !== undefined ? `₹${item.product.shippingCharge.toFixed(2)}` : "N/A"}
+                                        </span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Plant Height</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.plantHeight ? `${item.product.plantHeight} inches` : "N/A"}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Plant Age</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.plantAge ? `${item.product.plantAge} years` : "N/A"}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Plant Type</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.plantType || "N/A"}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Maintenance Level</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.maintenance}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Pot Option</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.potIncluded}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Return Policy</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.returnable ? "Returnable" : "Non-Returnable"}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">COD Supported</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.sellWithCod ? "Yes" : "No"}</span>
+                                      </div>
+                                      <div className="flex justify-between border-b border-brand/5 pb-1">
+                                        <span className="text-text-dark/50">Display</span>
+                                        <span className="font-bold text-text-dark/80">{item.product.isIndoor ? "Indoor" : "Outdoor"}</span>
+                                      </div>
+                                      {(item.product.length || item.product.width || item.product.height) && (
+                                        <div className="flex justify-between border-b border-brand/5 pb-1 sm:col-span-2">
+                                          <span className="text-text-dark/50">Package Dimensions</span>
+                                          <span className="font-bold text-text-dark/80">
+                                            {item.product.length || 0} × {item.product.width || 0} × {item.product.height || 0} cm
+                                          </span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
-                      <div className="flex justify-between font-bold text-text-dark text-base pt-2">
-                        <span>Total Paid Amount:</span>
-                        <span className="text-brand-secondary">₹{order.totalAmount.toFixed(2)}</span>
-                      </div>
-                      <div className="pt-3 border-t border-brand/10 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => printReceipt(order)}
-                          className="bg-brand-secondary hover:bg-brand-topbar text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow active:scale-95 duration-200"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-                          </svg>
-                          Print Invoice Receipt
-                        </button>
+
+                      {/* Order summary calculations */}
+                      <div className="mt-4 bg-white p-5 rounded-2xl border border-brand/5 shadow-sm space-y-3">
+                        <div className="flex flex-wrap justify-between gap-2 text-xs text-text-dark/60 pb-2 border-b border-brand/5">
+                          <p>
+                            <strong>Payment Info:</strong>{" "}
+                            {order.razorpayOrderId?.startsWith("cod_")
+                              ? `COD (${order.razorpayOrderId})`
+                              : order.razorpayOrderId
+                              ? `Razorpay (${order.razorpayOrderId})`
+                              : "Mock checkout"}
+                          </p>
+                          <p><strong>Date Placed:</strong> {mounted ? new Date(order.createdAt).toLocaleString() : ""}</p>
+                        </div>
+                        <div className="flex justify-between font-bold text-text-dark text-base pt-2">
+                          <span>Total Paid Amount:</span>
+                          <span className="text-brand-secondary">₹{order.totalAmount.toFixed(2)}</span>
+                        </div>
+                        <div className="pt-3 border-t border-brand/10 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => printReceipt(order)}
+                            className="bg-brand-secondary hover:bg-brand-topbar text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow active:scale-95 duration-200"
+                          >
+                            <FaPrint className="h-3.5 w-3.5" />
+                            Print Invoice Receipt
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
-
-                </div>
-              )}
-            </div>
-          );
-        })
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
+
+      {/* Pagination Controls */}
+      {totalPages > 1 && (
+        <div className="bg-white rounded-2xl border border-brand/10 shadow-sm px-5 py-3 flex items-center justify-between text-xs">
+          <button
+            type="button"
+            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+            disabled={safePage <= 1}
+            className="px-3.5 py-1.5 rounded-xl border border-brand/15 font-bold text-brand-secondary hover:bg-brand-hero disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            ← Previous
+          </button>
+          <span className="font-semibold text-text-dark/70">
+            Page {safePage} of {totalPages}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+            disabled={safePage >= totalPages}
+            className="px-3.5 py-1.5 rounded-xl border border-brand/15 font-bold text-brand-secondary hover:bg-brand-hero disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Next →
+          </button>
+        </div>
+      )}
+
+      {/* Single Order Shipment Modal */}
+      <ShippingDetailsModal
+        isOpen={!!shipmentModalOrder}
+        orderId={shipmentModalOrder?.id || ""}
+        customerName={shipmentModalOrder?.user?.name}
+        currentStatus={shipmentModalOrder?.status || "PENDING"}
+        initialProvider={shipmentModalOrder?.shippingProvider}
+        initialAwb={shipmentModalOrder?.awbNumber}
+        onClose={() => setShipmentModalOrder(null)}
+        onSuccess={(updatedOrder, message) => {
+          mergeUpdatedOrder(updatedOrder);
+          showToast("success", message);
+        }}
+      />
+
+      {/* Bulk Approve / Status Update Confirmation Modal */}
+      <BulkConfirmModal
+        isOpen={bulkConfirmState.isOpen}
+        action={bulkConfirmState.action}
+        targetStatus={bulkConfirmState.targetStatus}
+        selectedOrders={selectedOrders}
+        submitting={bulkSubmitting}
+        onCancel={() => setBulkConfirmState((prev) => ({ ...prev, isOpen: false }))}
+        onConfirm={() =>
+          executeBulkAction({
+            action: bulkConfirmState.action,
+            targetStatus: bulkConfirmState.targetStatus,
+          })
+        }
+      />
+
+      {/* Bulk Shipment Details Modal */}
+      <BulkShipmentModal
+        isOpen={bulkShipmentOpen}
+        selectedOrders={selectedOrders}
+        submitting={bulkSubmitting}
+        onCancel={() => setBulkShipmentOpen(false)}
+        onConfirm={(shipments) =>
+          executeBulkAction({
+            action: "STATUS_UPDATE",
+            targetStatus: "SHIPPED",
+            shipments,
+          })
+        }
+      />
     </div>
   );
 }

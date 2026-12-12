@@ -6,6 +6,7 @@ import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
 import Link from "next/link";
 import { useState, useEffect } from "react";
+import { trackInitiateCheckout, trackPurchase } from "../../lib/metaPixel";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
@@ -176,6 +177,17 @@ export default function CartPage() {
 
     if (!shippingAddress.trim()) { alert("Please provide a shipping address."); return; }
 
+    const checkoutItemsSnapshot = items.map((i) => ({
+      id: i.id,
+      price: i.price,
+      quantity: i.quantity,
+    }));
+    const checkoutTotalSnapshot = finalTotal;
+    trackInitiateCheckout({
+      items: checkoutItemsSnapshot,
+      totalValue: checkoutTotalSnapshot,
+    });
+
     setLoading(true);
     try {
       if (paymentMethod === "cod") {
@@ -191,6 +203,11 @@ export default function CartPage() {
         });
         const data = await res.json();
         if (!res.ok) { alert(data.message || "Failed to create order"); setLoading(false); return; }
+        trackPurchase({
+          orderId: data.orderDbId,
+          items: checkoutItemsSnapshot,
+          totalValue: typeof data.totalAmount === "number" ? data.totalAmount : checkoutTotalSnapshot,
+        });
         clearCart(); 
         alert("Order placed! You will pay ₹" + finalTotal.toFixed(2) + " on delivery (includes shipping and ₹49 COD fee)."); 
         router.push("/orders");
@@ -218,7 +235,16 @@ export default function CartPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ razorpay_payment_id: "pay_mock_" + Math.random().toString(36).substring(2, 9), razorpay_order_id: orderData.id, razorpay_signature: "mock_signature", orderDbId: orderData.orderDbId, isMock: true }),
         });
-        if (verifyRes.ok) { clearCart(); alert("Order placed successfully!"); router.push("/orders"); }
+        if (verifyRes.ok) {
+          trackPurchase({
+            orderId: orderData.orderDbId,
+            items: checkoutItemsSnapshot,
+            totalValue: checkoutTotalSnapshot,
+          });
+          clearCart();
+          alert("Order placed successfully!");
+          router.push("/orders");
+        }
         else alert("Failed to place order.");
         setLoading(false);
         return;
@@ -233,7 +259,16 @@ export default function CartPage() {
         order_id: orderData.id,
         handler: async (response: { razorpay_payment_id: string; razorpay_order_id: string; razorpay_signature: string }) => {
           const verifyRes = await fetch("/api/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...response, orderDbId: orderData.orderDbId }) });
-          if (verifyRes.ok) { clearCart(); alert("Payment successful! Order placed."); router.push("/orders"); }
+          if (verifyRes.ok) {
+            trackPurchase({
+              orderId: orderData.orderDbId,
+              items: checkoutItemsSnapshot,
+              totalValue: checkoutTotalSnapshot,
+            });
+            clearCart();
+            alert("Payment successful! Order placed.");
+            router.push("/orders");
+          }
           else alert("Payment verification failed.");
         },
         prefill: { name: session.user?.name || "Customer", email: session.user?.email || "", contact: addressForm.phone || "9999999999" },

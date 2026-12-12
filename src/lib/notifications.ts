@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { prisma } from "./prisma";
+import { getCourierTrackingUrl } from "./orderWorkflow";
 
 // Environment Configuration
 const accountSid = process.env.TWILIO_ACCOUNT_SID || "";
@@ -226,6 +227,8 @@ export interface OrderNotificationData {
   discount?: number;
   status?: string;
   razorpayOrderId?: string | null;
+  shippingProvider?: string | null;
+  awbNumber?: string | null;
   shippingAddress: string;
   user?: {
     name?: string | null;
@@ -658,6 +661,32 @@ export function generateOrderStatusUpdateEmail(
     .join("");
 
   const formattedAddressHtml = escapeHtml(order.shippingAddress || "Not provided").replace(/\n/g, "<br>");
+  const trackingUrl = getCourierTrackingUrl(order.shippingProvider, order.awbNumber);
+  const trackingHtml =
+    order.shippingProvider && order.awbNumber
+      ? `
+              <div style="background-color: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 14px 18px; margin-bottom: 20px;">
+                <p style="margin: 0 0 6px 0; font-size: 13px; font-weight: 700; color: #1e40af;">
+                  🚚 Shipment Tracking Details
+                </p>
+                <p style="margin: 0 0 4px 0; font-size: 13px; color: #1f2937;">
+                  <strong>Courier Partner:</strong> ${escapeHtml(order.shippingProvider)}
+                </p>
+                <p style="margin: 0; font-size: 13px; color: #1f2937;">
+                  <strong>AWB / Tracking Number:</strong> <span style="font-family: monospace; font-weight: 700;">${escapeHtml(order.awbNumber)}</span>
+                </p>
+                ${
+                  trackingUrl
+                    ? `<p style="margin: 10px 0 0 0;"><a href="${escapeHtml(trackingUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #1d4ed8; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 12px; padding: 8px 14px; border-radius: 8px;">Track Package →</a></p>`
+                    : ""
+                }
+              </div>
+      `
+      : "";
+  const trackingText =
+    order.shippingProvider && order.awbNumber
+      ? `SHIPMENT TRACKING:\nCourier: ${order.shippingProvider}\nAWB Number: ${order.awbNumber}${trackingUrl ? `\nTrack URL: ${trackingUrl}` : ""}\n\n`
+      : "";
 
   const html = `
 <!DOCTYPE html>
@@ -739,6 +768,7 @@ export function generateOrderStatusUpdateEmail(
                   ${formattedAddressHtml}
                 </p>
               </div>
+              ${trackingHtml}
 
             </td>
           </tr>
@@ -775,7 +805,7 @@ ${currentStatusInfo.label} — ${currentStatusInfo.message}
 
 Order Total: ₹${grandTotal}
 
-${items.length > 0 ? `ITEMS:\n${itemsListText}\n\n` : ""}DELIVERY ADDRESS:
+${items.length > 0 ? `ITEMS:\n${itemsListText}\n\n` : ""}${trackingText}DELIVERY ADDRESS:
 ${order.shippingAddress || "Not provided"}
 
 Thank you for choosing GoGreen Nursery!

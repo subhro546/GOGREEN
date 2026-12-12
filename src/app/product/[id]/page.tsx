@@ -6,6 +6,7 @@ import ProductImageGallery from "../../../../components/ProductImageGallery";
 import ProductTabs from "../../../../components/ProductTabs";
 import ProductShareButton from "../../../../components/ProductShareButton";
 import ProductCard from "../../../../components/Productcard";
+import { MetaPixelProductView } from "../../../../components/MetaPixelTracker";
 import { notFound } from "next/navigation";
 import dynamic from "next/dynamic";
 import { FaStar, FaStarHalfAlt, FaRegStar } from "react-icons/fa";
@@ -57,6 +58,12 @@ export default async function ProductPage({
 
   return (
     <>
+      <MetaPixelProductView
+        id={product.id}
+        name={product.name}
+        category={product.category}
+        price={product.price}
+      />
       <Navbar />
       <main className="flex-1 pt-6 md:pt-12 lg:pt-20 pb-16 bg-transparent min-h-screen">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">

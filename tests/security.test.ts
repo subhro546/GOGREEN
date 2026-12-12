@@ -18,6 +18,30 @@ import {
   isPlaceholderEmail,
   resolveCustomerDetails,
 } from "../src/lib/notifications";
+import {
+  getCourierTrackingUrl,
+  validateShippingDetails,
+  validateStatusTransition,
+} from "../src/lib/orderWorkflow";
+import {
+  buildPrintInvoicesDocument,
+  calculateInvoiceTotals,
+  validateOrderForInvoice,
+} from "../src/lib/invoiceGenerator";
+import {
+  AdminOrderError,
+  AdminOrderService,
+  AdminOrderStore,
+  clearBulkIdempotencyCacheForTests,
+} from "../src/services/AdminOrderService";
+import {
+  META_PIXEL_ID,
+  trackAddToCart,
+  trackInitiateCheckout,
+  trackPageView,
+  trackPurchase,
+  trackViewContent,
+} from "../src/lib/metaPixel";
 
 // Mock Product Repository for testing business logic
 class MockProductRepository implements IProductRepository {
@@ -699,6 +723,336 @@ async function runTests() {
     } finally {
       // Restore working mock sender for subsequent tests
       setCustomEmailSenderForTesting(async () => true);
+    }
+  });
+
+  // ── TEST CATEGORY 8: ADMIN ORDER WORKFLOW, BULK OPS & INVOICES ──
+  console.log("\n8. Shipping, Bulk Order Management & Bulk Invoice Tests");
+
+  class MockAdminOrderStore implements AdminOrderStore {
+    public orders: Map<string, any> = new Map();
+
+    constructor(initialOrders: any[] = []) {
+      for (const o of initialOrders) {
+        this.orders.set(o.id, { ...o });
+      }
+    }
+
+    async findOrderById(id: string) {
+      const found = this.orders.get(id);
+      return found ? { ...found } : null;
+    }
+
+    async findOrdersByIds(ids: string[]) {
+      return ids.map((id) => this.orders.get(id)).filter(Boolean).map((o) => ({ ...o }));
+    }
+
+    async findOrderByAwbExcluding(awbNumber: string, excludeOrderId?: string) {
+      const target = awbNumber.trim().toLowerCase();
+      for (const order of this.orders.values()) {
+        if (
+          order.id !== excludeOrderId &&
+          order.status !== "CANCELLED" &&
+          typeof order.awbNumber === "string" &&
+          order.awbNumber.trim().toLowerCase() === target
+        ) {
+          return { id: order.id };
+        }
+      }
+      return null;
+    }
+
+    async updateOrder(id: string, data: any) {
+      const existing = this.orders.get(id);
+      if (!existing) throw new Error("Not found");
+      const updated = {
+        ...existing,
+        ...data,
+        updatedAt: new Date(),
+      };
+      this.orders.set(id, updated);
+      return { ...updated };
+    }
+
+    async runInTransaction<T>(fn: (txStore: AdminOrderStore) => Promise<T>): Promise<T> {
+      return fn(this);
+    }
+  }
+
+  await test("ORD-01: Rejects marking order as SHIPPED without courier or AWB number", async () => {
+    const store = new MockAdminOrderStore([
+      {
+        id: "GGN001",
+        status: "APPROVED",
+        totalAmount: 599,
+        shippingAddress: "Test Addr",
+        createdAt: new Date("2026-10-01T10:00:00Z"),
+        user: { name: "A", email: "a@gmail.com" },
+        items: [],
+      },
+    ]);
+    const service = new AdminOrderService(store);
+
+    await assert.rejects(
+      async () => {
+        await service.updateSingleOrder({
+          orderId: "GGN001",
+          status: "SHIPPED",
+          shippingProvider: "Delhivery",
+          awbNumber: "",
+        });
+      },
+      (err: any) => err instanceof AdminOrderError && err.statusCode === 400
+    );
+
+    await assert.rejects(
+      async () => {
+        await service.updateSingleOrder({
+          orderId: "GGN001",
+          status: "SHIPPED",
+          shippingProvider: "Other",
+          awbNumber: "DLV123456",
+        });
+      },
+      (err: any) => err instanceof AdminOrderError && err.statusCode === 400
+    );
+
+    assert.strictEqual(store.orders.get("GGN001").status, "APPROVED");
+  });
+
+  await test("ORD-02: Marks order as SHIPPED with valid courier & AWB, allows editing & preserves timestamps", async () => {
+    resetNotificationDeduplicationForTests();
+    const sentEmails: { to: string; subject: string; text: string }[] = [];
+    setCustomEmailSenderForTesting(async (to, subject, text) => {
+      sentEmails.push({ to, subject, text });
+      return true;
+    });
+
+    const originalCreatedAt = new Date("2026-10-01T10:00:00Z");
+    const store = new MockAdminOrderStore([
+      {
+        id: "GGN002",
+        status: "APPROVED",
+        totalAmount: 799,
+        shippingAddress: "221B Baker St",
+        createdAt: originalCreatedAt,
+        user: { name: "Riya", email: "riya@gmail.com" },
+        items: [{ id: "i1", price: 799, quantity: 1, product: { name: "Monstera" } }],
+      },
+    ]);
+    const service = new AdminOrderService(store);
+
+    const res = await service.updateSingleOrder({
+      orderId: "GGN002",
+      status: "SHIPPED",
+      shippingProvider: "Delhivery",
+      awbNumber: "DLV987654321",
+    });
+
+    assert.strictEqual(res.order.status, "SHIPPED");
+    assert.strictEqual(res.order.shippingProvider, "Delhivery");
+    assert.strictEqual(res.order.awbNumber, "DLV987654321");
+    assert.ok(res.order.shippedAt instanceof Date);
+    assert.strictEqual(res.order.createdAt.getTime(), originalCreatedAt.getTime());
+    assert.ok(sentEmails.some((e) => e.text.includes("DLV987654321")));
+
+    // Edit shipping details while already SHIPPED
+    const shippedAtBeforeEdit = res.order.shippedAt;
+    const edited = await service.updateSingleOrder({
+      orderId: "GGN002",
+      status: "SHIPPED",
+      shippingProvider: "Blue Dart",
+      awbNumber: "BD1122334455",
+    });
+
+    assert.strictEqual(edited.statusChanged, false);
+    assert.strictEqual(edited.order.shippingProvider, "Blue Dart");
+    assert.strictEqual(edited.order.awbNumber, "BD1122334455");
+    assert.strictEqual(edited.order.shippedAt, shippedAtBeforeEdit);
+  });
+
+  await test("ORD-03: Tracking URL generation supports major couriers and returns null for fallback couriers", () => {
+    const delhiveryUrl = getCourierTrackingUrl("Delhivery", "DLV123456");
+    assert.ok(delhiveryUrl && delhiveryUrl.includes("delhivery.com") && delhiveryUrl.includes("DLV123456"));
+
+    const bluedartUrl = getCourierTrackingUrl("Blue Dart", "BD998877");
+    assert.ok(bluedartUrl && bluedartUrl.includes("bluedart.com"));
+
+    const indiaPostUrl = getCourierTrackingUrl("India Post", "IN123456789IN");
+    assert.strictEqual(indiaPostUrl, null);
+
+    const customUrl = getCourierTrackingUrl("Local Courier", "LOC999");
+    assert.strictEqual(customUrl, null);
+
+    assert.strictEqual(validateShippingDetails("Ekart", "EK12345").valid, true);
+    assert.strictEqual(validateShippingDetails("Delhivery", "12").valid, false);
+  });
+
+  await test("ORD-04: Bulk Approve updates multiple PENDING orders and skips ineligible ones safely", async () => {
+    clearBulkIdempotencyCacheForTests();
+    resetNotificationDeduplicationForTests();
+    setCustomEmailSenderForTesting(async () => true);
+
+    const store = new MockAdminOrderStore([
+      { id: "GGN010", status: "PENDING", totalAmount: 500, shippingAddress: "A", createdAt: new Date("2026-10-01"), user: { name: "U1", email: "u1@gmail.com" }, items: [] },
+      { id: "GGN011", status: "PENDING", totalAmount: 600, shippingAddress: "B", createdAt: new Date("2026-10-02"), user: { name: "U2", email: "u2@gmail.com" }, items: [] },
+      { id: "GGN012", status: "DELIVERED", totalAmount: 700, shippingAddress: "C", createdAt: new Date("2026-10-03"), user: { name: "U3", email: "u3@gmail.com" }, items: [] },
+      { id: "GGN013", status: "CANCELLED", totalAmount: 800, shippingAddress: "D", createdAt: new Date("2026-10-04"), user: { name: "U4", email: "u4@gmail.com" }, items: [] },
+    ]);
+    const service = new AdminOrderService(store);
+
+    const result = await service.processBulkAction({
+      action: "APPROVE",
+      orderIds: ["GGN010", "GGN011", "GGN012", "GGN013"],
+      idempotencyKey: "bulk-approve-test-1",
+    });
+
+    assert.strictEqual(result.updatedCount, 2);
+    assert.strictEqual(result.failedCount, 2);
+    assert.strictEqual(store.orders.get("GGN010").status, "APPROVED");
+    assert.strictEqual(store.orders.get("GGN011").status, "APPROVED");
+    assert.strictEqual(store.orders.get("GGN012").status, "DELIVERED"); // Not overwritten
+    assert.strictEqual(store.orders.get("GGN013").status, "CANCELLED"); // Not overwritten
+    assert.ok(result.failed.some((f) => f.orderId === "GGN012" && f.reason?.includes("DELIVERED")));
+    assert.ok(result.failed.some((f) => f.orderId === "GGN013" && f.reason?.includes("CANCELLED")));
+
+    // Duplicate submission with same idempotencyKey is deduplicated
+    const replay = await service.processBulkAction({
+      action: "APPROVE",
+      orderIds: ["GGN010", "GGN011"],
+      idempotencyKey: "bulk-approve-test-1",
+    });
+    assert.strictEqual(replay.deduplicated, true);
+  });
+
+  await test("ORD-05: Bulk status update enforces transition rules and unique per-order AWB for SHIPPED", async () => {
+    clearBulkIdempotencyCacheForTests();
+    resetNotificationDeduplicationForTests();
+    setCustomEmailSenderForTesting(async () => true);
+
+    assert.strictEqual(validateStatusTransition("PENDING", "DELIVERED").valid, false);
+    assert.strictEqual(validateStatusTransition("DELIVERED", "APPROVED").valid, false);
+    assert.strictEqual(validateStatusTransition("SHIPPED", "DELIVERED").valid, true);
+
+    const store = new MockAdminOrderStore([
+      { id: "GGN020", status: "APPROVED", totalAmount: 500, shippingAddress: "A", createdAt: new Date(), user: { name: "U1", email: "u1@gmail.com" }, items: [] },
+      { id: "GGN021", status: "PAID", totalAmount: 600, shippingAddress: "B", createdAt: new Date(), user: { name: "U2", email: "u2@gmail.com" }, items: [] },
+      { id: "GGN022", status: "CANCELLED", totalAmount: 700, shippingAddress: "C", createdAt: new Date(), user: { name: "U3", email: "u3@gmail.com" }, items: [] },
+    ]);
+    const service = new AdminOrderService(store);
+
+    // Attempt bulk ship where GGN021 reuses same AWB as GGN020
+    const res = await service.processBulkAction({
+      action: "STATUS_UPDATE",
+      targetStatus: "SHIPPED",
+      orderIds: ["GGN020", "GGN021", "GGN022"],
+      shipments: {
+        GGN020: { shippingProvider: "Delhivery", awbNumber: "SAMEAWB001" },
+        GGN021: { shippingProvider: "Delhivery", awbNumber: "SAMEAWB001" },
+      },
+      idempotencyKey: "bulk-ship-test-1",
+    });
+
+    assert.strictEqual(res.updatedCount, 1);
+    assert.strictEqual(res.failedCount, 2);
+    assert.strictEqual(store.orders.get("GGN020").status, "SHIPPED");
+    assert.strictEqual(store.orders.get("GGN021").status, "PAID"); // Duplicate AWB rejected
+    assert.ok(res.failed.some((f) => f.orderId === "GGN021" && f.reason?.toLowerCase().includes("duplicate awb")));
+    assert.ok(res.failed.some((f) => f.orderId === "GGN022" && f.reason?.includes("CANCELLED")));
+  });
+
+  await test("ORD-06: Bulk invoice generation calculates accurate totals, payment status & A4 page breaks", () => {
+    const prepaidOrder = {
+      id: "GGN030",
+      totalAmount: 980,
+      discount: 100,
+      status: "PAID",
+      shippingAddress: "Aarav Roy\nPh: 9876543210\n12 Park St\nKolkata - 700016",
+      razorpayOrderId: "order_rzp_12345",
+      shippingProvider: "DTDC",
+      awbNumber: "DTDC554433",
+      createdAt: "2026-10-15T12:00:00Z",
+      user: { name: "Aarav Roy", email: "aarav@gmail.com" },
+      items: [
+        { id: "it1", price: 500, quantity: 2, product: { name: "Areca Palm" } },
+      ],
+    };
+
+    const codOrder = {
+      id: "GGN031",
+      totalAmount: 449,
+      discount: 0,
+      status: "PENDING",
+      shippingAddress: "Meera Sen\nPh: 9123456780\nSalt Lake\nKolkata - 700091",
+      razorpayOrderId: "cod_170000_xyz",
+      createdAt: "2026-10-16T12:00:00Z",
+      user: { name: "Meera Sen", email: "meera@gmail.com" },
+      items: [
+        { id: "it2", price: 400, quantity: 1, product: { name: "Snake Plant" } },
+      ],
+    };
+
+    const prepaidTotals = calculateInvoiceTotals(prepaidOrder);
+    assert.strictEqual(prepaidTotals.subtotal, 1000);
+    assert.strictEqual(prepaidTotals.discount, 100);
+    assert.strictEqual(prepaidTotals.shippingCharges, 80);
+    assert.strictEqual(prepaidTotals.codFee, 0);
+    assert.strictEqual(prepaidTotals.finalAmount, 980);
+    assert.strictEqual(prepaidTotals.paymentStatus, "Paid");
+
+    const codTotals = calculateInvoiceTotals(codOrder);
+    assert.strictEqual(codTotals.codFee, 49);
+    assert.strictEqual(codTotals.shippingCharges, 0);
+    assert.strictEqual(codTotals.paymentMethod, "Cash on Delivery (COD)");
+    assert.strictEqual(codTotals.paymentStatus, "Pending (Pay on Delivery)");
+
+    // Invalid order missing items
+    const badOrderCheck = validateOrderForInvoice({ ...codOrder, items: [] });
+    assert.strictEqual(badOrderCheck.valid, false);
+
+    const { html } = buildPrintInvoicesDocument([prepaidOrder, codOrder], "https://gogreen.example");
+    assert.ok(html.includes("GG-GGN030-INV"));
+    assert.ok(html.includes("GG-GGN031-INV"));
+    assert.ok(html.includes("page-break-after: always"));
+    assert.ok(html.includes("size: A4"));
+    assert.ok(html.includes("Areca Palm"));
+    assert.ok(html.includes("Snake Plant"));
+    assert.ok(html.includes("Prepaid Online (Razorpay)"));
+    assert.ok(html.includes("Cash on Delivery (COD)"));
+  });
+
+  // ── TEST CATEGORY 9: META PIXEL TRACKING ──
+  console.log("\n9. Meta Pixel Tracking Tests");
+
+  await test("PIXEL-01: Meta Pixel ID and e-commerce event helpers fire expected fbq payloads safely", () => {
+    assert.strictEqual(META_PIXEL_ID, "1510905914265820");
+
+    // SSR / missing window must be a safe no-op
+    trackPageView();
+
+    const calls: any[] = [];
+    (globalThis as any).window = {
+      fbq: (...args: any[]) => calls.push(args),
+    };
+
+    try {
+      trackPageView();
+      trackViewContent({ id: "p1", name: "Money Plant", category: "Indoor", price: 299 });
+      trackAddToCart({ id: "p1", name: "Money Plant", category: "Indoor", price: 299, quantity: 2 });
+      trackInitiateCheckout({ items: [{ id: "p1", price: 299, quantity: 2 }], totalValue: 598 });
+      trackPurchase({ orderId: "GGN050", items: [{ id: "p1", price: 299, quantity: 2 }], totalValue: 598 });
+
+      assert.strictEqual(calls.length, 5);
+      assert.strictEqual(calls[0][1], "PageView");
+      assert.strictEqual(calls[1][1], "ViewContent");
+      assert.strictEqual(calls[1][2].currency, "INR");
+      assert.strictEqual(calls[2][1], "AddToCart");
+      assert.strictEqual(calls[2][2].value, 598);
+      assert.strictEqual(calls[3][1], "InitiateCheckout");
+      assert.strictEqual(calls[4][1], "Purchase");
+      assert.strictEqual(calls[4][3].eventID, "GGN050");
+    } finally {
+      delete (globalThis as any).window;
     }
   });
 

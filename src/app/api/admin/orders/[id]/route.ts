@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "../../../../../lib/authOptions";
-import { prisma } from "../../../../../lib/prisma";
+import { AdminOrderError, AdminOrderService } from "../../../../../services/AdminOrderService";
 
 export async function PATCH(
   req: Request,
@@ -15,49 +15,29 @@ export async function PATCH(
 
     const { id } = await params;
     const body = await req.json();
-    const { status } = body;
+    const { status, shippingProvider, awbNumber } = body;
 
-    const validStatuses = ["PENDING", "APPROVED", "PAID", "SHIPPED", "DELIVERED", "CANCELLED"];
-    if (!validStatuses.includes(status)) {
-      return NextResponse.json({ message: "Invalid status" }, { status: 400 });
-    }
-
-    const order = await prisma.order.findUnique({
-      where: { id },
-      include: {
-        user: { select: { name: true, email: true } }
-      }
+    const service = new AdminOrderService();
+    const result = await service.updateSingleOrder({
+      orderId: id,
+      status,
+      shippingProvider,
+      awbNumber,
     });
 
-    if (!order) {
-      return NextResponse.json({ message: "Order not found" }, { status: 404 });
-    }
-
-    const oldStatus = order.status;
-
-    if (oldStatus === status) {
-      return NextResponse.json({ message: "Order status is already " + status });
-    }
-
-    const updatedOrder = await prisma.order.update({
-      where: { id },
-      data: { status },
-      include: {
-        user: { select: { name: true, email: true } },
-        items: { include: { product: true } }
-      }
+    return NextResponse.json({
+      message: result.message,
+      order: result.order,
     });
-
-    const { notifyOrderStatusUpdate } = await import("../../../../../lib/notifications");
-    try {
-      await notifyOrderStatusUpdate(updatedOrder, oldStatus, status);
-    } catch (notifErr) {
-      console.error("Order status update notification error (non-fatal):", notifErr);
-    }
-
-    return NextResponse.json({ message: "Order status updated" });
   } catch (error) {
-    console.error("Update order error:", error);
+    if (error instanceof AdminOrderError) {
+      return NextResponse.json(
+        { message: error.message },
+        { status: error.statusCode }
+      );
+    }
+
+    console.error("Update order error:", error instanceof Error ? error.message : "Unknown error");
     return NextResponse.json(
       { message: "Failed to update order" },
       { status: 500 }

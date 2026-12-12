@@ -4,6 +4,7 @@ import { useState, Suspense } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { FaEye, FaEyeSlash } from "react-icons/fa";
 import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
 
@@ -15,6 +16,7 @@ function LoginForm() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -64,8 +66,9 @@ function LoginForm() {
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="block text-sm font-medium text-text-dark mb-1">Email Address</label>
+          <label htmlFor="login-email" className="block text-sm font-medium text-text-dark mb-1">Email Address</label>
           <input
+            id="login-email"
             type="email"
             required
             className="w-full px-4 py-2 border border-text-dark/20 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-secondary focus:border-transparent transition-all"
@@ -74,14 +77,30 @@ function LoginForm() {
           />
         </div>
         <div>
-          <label className="block text-sm font-medium text-text-dark mb-1">Password</label>
-          <input
-            type="password"
-            required
-            className="w-full px-4 py-2 border border-text-dark/20 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-secondary focus:border-transparent transition-all"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
+          <label htmlFor="login-password" className="block text-sm font-medium text-text-dark mb-1">Password</label>
+          <div className="relative">
+            <input
+              id="login-password"
+              type={showPassword ? "text" : "password"}
+              required
+              className="w-full pl-4 pr-11 py-2 border border-text-dark/20 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-secondary focus:border-transparent transition-all"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              aria-pressed={showPassword}
+              className="absolute inset-y-0 right-0 flex items-center justify-center px-3.5 text-text-dark/50 hover:text-brand-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-secondary rounded-r-lg transition-colors"
+            >
+              {showPassword ? (
+                <FaEyeSlash className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <FaEye className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
         </div>
         <button
           type="submit"
