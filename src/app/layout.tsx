@@ -3,6 +3,7 @@ import { Inter, Playfair_Display, Geist, Carrois_Gothic_SC } from "next/font/goo
 import { Suspense } from "react";
 import "./globals.css";
 import { Providers } from "../../components/Providers";
+import AnnouncementTicker from "../../components/AnnouncementTicker";
 import TopBar from "../../components/TopBar";
 import WhatsAppWidget from "../../components/WhatsAppWidget";
 import NavigationProgress from "../../components/NavigationProgress";
@@ -86,6 +87,7 @@ fbq('track', 'PageView');`,
             <NavigationProgress />
             <MetaPixelRouteTracker />
           </Suspense>
+          <AnnouncementTicker />
           <TopBar />
           <div className="relative z-10 flex flex-col min-h-screen">
             {children}

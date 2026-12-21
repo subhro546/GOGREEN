@@ -65,6 +65,39 @@ body {
   }
 }
 
+@keyframes gogreen-ticker-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ticker-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: gogreen-ticker-scroll 26s linear infinite;
+}
+
+.ticker-wrapper:hover .ticker-track,
+.ticker-wrapper:focus-within .ticker-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track {
+    animation: none;
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .ticker-duplicate {
+    display: none !important;
+  }
+}
+
 /* ──────────────────────────────────────────────────────────────────────────
    DARK MODE OVERRIDES (Placed at the end of stylesheet to ensure priority)
    ────────────────────────────────────────────────────────────────────────── */

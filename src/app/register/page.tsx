@@ -167,7 +167,7 @@ export default function RegisterPage() {
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Subhrojit Das"
+                    placeholder=""
                     className="w-full px-4 py-2.5 rounded-xl border border-text-dark/20 focus:outline-none focus:ring-2 focus:ring-brand-secondary text-sm bg-white transition-all"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -247,7 +247,7 @@ export default function RegisterPage() {
                     name="phone"
                     value={addressForm.phone}
                     onChange={handleAddressChange}
-                    placeholder="10-digit mobile (e.g. 9876543210)"
+                    placeholder=""
                     className="w-full px-4 py-2.5 rounded-xl border border-text-dark/20 focus:outline-none focus:ring-2 focus:ring-brand-secondary text-sm bg-white transition-all"
                   />
                 </div>

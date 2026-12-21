@@ -229,6 +229,7 @@ export interface OrderNotificationData {
   razorpayOrderId?: string | null;
   shippingProvider?: string | null;
   awbNumber?: string | null;
+  guestPhone?: string | null;
   shippingAddress: string;
   user?: {
     name?: string | null;
@@ -253,6 +254,7 @@ export function isPlaceholderEmail(email: string): boolean {
     "@test.org",
     "@sample.com",
     "@placeholder.com",
+    "@guest.gogreen.local",
   ];
 
   if (placeholderDomains.some((d) => normalized.endsWith(d))) {
@@ -858,14 +860,23 @@ export async function notifyOrderPlacement(order: OrderNotificationData): Promis
 
     // 1. Send Order Confirmation Email to Customer
     if (customerEmail) {
-      // In production, block placeholder emails such as test@example.com
-      if (process.env.NODE_ENV === "production" && isPlaceholderEmail(customerEmail)) {
+      if (customerEmail.toLowerCase().endsWith("@guest.gogreen.local")) {
+        // Guest order without an email address: skip customer email silently
+      } else if (process.env.NODE_ENV === "production" && isPlaceholderEmail(customerEmail)) {
         console.warn(`[NOTIFICATIONS] Blocked email delivery to placeholder address in production: ${maskEmail(customerEmail)}`);
       } else {
         await sendEmail(customerEmail, emailContent.subject, emailContent.text, emailContent.html);
       }
     } else {
       console.warn(`[NOTIFICATIONS] No customer email available for Order #${orderIdShort}`);
+    }
+
+    // Optional SMS order confirmation for verified guest phone when Twilio is active
+    if (order.guestPhone && isTwilioConfigured) {
+      await sendSms(
+        `+91${order.guestPhone}`,
+        `GoGreen Nursery: Order #${orderIdShort} confirmed (Rs.${totalFormatted}, ${paymentMethodText}). Thank you for shopping with us!`
+      );
     }
 
     // 2. Send Alert Email to Admin
@@ -941,7 +952,9 @@ export async function notifyOrderStatusUpdate(
 
     // 1. Send Status Update Email to Customer
     if (customerEmail) {
-      if (process.env.NODE_ENV === "production" && isPlaceholderEmail(customerEmail)) {
+      if (customerEmail.toLowerCase().endsWith("@guest.gogreen.local")) {
+        // Guest order without an email address: skip customer email silently
+      } else if (process.env.NODE_ENV === "production" && isPlaceholderEmail(customerEmail)) {
         console.warn(`[NOTIFICATIONS] Blocked email delivery to placeholder address in production: ${maskEmail(customerEmail)}`);
       } else {
         await sendEmail(customerEmail, emailContent.subject, emailContent.text, emailContent.html);

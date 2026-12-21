@@ -4,6 +4,7 @@ export interface InvoiceOrderItem {
   id: string;
   price: number;
   quantity: number;
+  isFreeGift?: boolean;
   product?: {
     name?: string | null;
   } | null;
@@ -13,6 +14,16 @@ export interface InvoiceOrderData {
   id: string;
   totalAmount: number;
   discount?: number | null;
+  subtotalAmount?: number | null;
+  promoDiscount?: number | null;
+  couponDiscount?: number | null;
+  couponCode?: string | null;
+  shippingAmount?: number | null;
+  shippingDiscount?: number | null;
+  codFee?: number | null;
+  freePlantName?: string | null;
+  paymentMethod?: string | null;
+  paymentStatus?: string | null;
   status: string;
   shippingAddress: string;
   razorpayOrderId?: string | null;
@@ -29,7 +40,11 @@ export interface InvoiceOrderData {
 export interface InvoiceTotals {
   subtotal: number;
   discount: number;
+  promoDiscount: number;
+  couponDiscount: number;
+  couponCode: string | null;
   shippingCharges: number;
+  shippingDiscount: number;
   codFee: number;
   taxAmount: number;
   finalAmount: number;
@@ -96,24 +111,56 @@ export function validateOrderForInvoice(order: InvoiceOrderData): {
  * Computes invoice breakdown using the exact checkout pricing logic without duplicating charges.
  */
 export function calculateInvoiceTotals(order: InvoiceOrderData): InvoiceTotals {
-  const isCod = Boolean(order.razorpayOrderId?.startsWith("cod_"));
-  const subtotal = round2(
-    order.items.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  const isCod =
+    order.paymentMethod?.toUpperCase() === "COD" ||
+    Boolean(order.razorpayOrderId?.startsWith("cod_"));
+
+  const computedSubtotal = round2(
+    order.items
+      .filter((item) => !item.isFreeGift)
+      .reduce((sum, item) => sum + item.price * item.quantity, 0)
   );
-  const discount = round2(Math.max(0, order.discount || 0));
-  const codFee = isCod ? 49 : 0;
+  const subtotal =
+    typeof order.subtotalAmount === "number" && order.subtotalAmount > 0
+      ? round2(order.subtotalAmount)
+      : computedSubtotal;
+
+  const promoDiscount = round2(Math.max(0, order.promoDiscount || 0));
+  const couponDiscount = round2(Math.max(0, order.couponDiscount || 0));
+  const explicitDiscount = promoDiscount + couponDiscount;
+  const discount =
+    explicitDiscount > 0 ? round2(explicitDiscount) : round2(Math.max(0, order.discount || 0));
+
+  const codFee =
+    typeof order.codFee === "number" && order.codFee >= 0
+      ? round2(order.codFee)
+      : isCod
+      ? 49
+      : 0;
   const finalAmount = round2(order.totalAmount);
 
-  // Recover exact shipping charges recorded in order total without double-counting COD or discount
-  const rawShipping = finalAmount + discount - subtotal - codFee;
-  const shippingCharges = rawShipping > 0.009 ? round2(rawShipping) : 0;
+  const shippingDiscount = round2(Math.max(0, order.shippingDiscount || 0));
+  const shippingCharges =
+    typeof order.shippingAmount === "number" && order.shippingAmount >= 0
+      ? round2(order.shippingAmount)
+      : (() => {
+          const rawShipping = finalAmount + discount - subtotal - codFee + shippingDiscount;
+          return rawShipping > 0.009 ? round2(rawShipping) : 0;
+        })();
+
   const taxAmount = 0;
 
   const statusUpper = (order.status || "PENDING").trim().toUpperCase();
   const paymentMethod = isCod ? "Cash on Delivery (COD)" : "Prepaid Online (Razorpay)";
 
   let paymentStatus = "Pending";
-  if (statusUpper === "CANCELLED") {
+  if (order.paymentStatus) {
+    const ps = order.paymentStatus.trim().toUpperCase();
+    if (ps === "PAID") paymentStatus = isCod ? "Paid (Collected on Delivery)" : "Paid";
+    else if (ps === "UNPAID" || ps === "PENDING") paymentStatus = isCod ? "Pending (Pay on Delivery)" : "Pending Verification";
+    else if (ps === "CANCELLED") paymentStatus = isCod ? "Cancelled" : "Cancelled / Refund Initiated";
+    else paymentStatus = order.paymentStatus;
+  } else if (statusUpper === "CANCELLED") {
     paymentStatus = isCod ? "Cancelled" : "Cancelled / Refund Initiated";
   } else if (isCod) {
     paymentStatus = statusUpper === "DELIVERED" ? "Paid (Collected on Delivery)" : "Pending (Pay on Delivery)";
@@ -124,7 +171,11 @@ export function calculateInvoiceTotals(order: InvoiceOrderData): InvoiceTotals {
   return {
     subtotal,
     discount,
+    promoDiscount,
+    couponDiscount,
+    couponCode: order.couponCode || null,
     shippingCharges,
+    shippingDiscount,
     codFee,
     taxAmount,
     finalAmount,
@@ -156,15 +207,18 @@ export function renderInvoicePageHtml(order: InvoiceOrderData, origin = ""): str
   const itemsHtml = order.items
     .map((item) => {
       const productName = escapeInvoiceHtml(item.product?.name || "Plant Item");
-      const lineTotal = round2(item.price * item.quantity).toFixed(2);
+      const lineTotal = item.isFreeGift ? "0.00" : round2(item.price * item.quantity).toFixed(2);
+      const giftTag = item.isFreeGift
+        ? ` <span style="font-size: 9px; font-weight: bold; color: #166534; background: #dcfce7; padding: 1px 5px; border-radius: 4px; border: 1px solid #86efac;">FREE GIFT</span>`
+        : "";
       return `
       <tr>
         <td style="padding: 9px 10px; border: 1px solid #ccc; text-align: left; vertical-align: top;">
-          <strong>${productName}</strong><br>
+          <strong>${productName}</strong>${giftTag}<br>
           <span style="font-size: 10px; color: #666; font-weight: bold; margin-top: 4px; display: block; font-family: monospace;">HSN: 06029090</span>
           <span style="font-size: 10px; color: #666; font-weight: bold; display: block; font-family: monospace;">SAC: 06029090</span>
         </td>
-        <td style="padding: 9px 10px; border: 1px solid #ccc; text-align: right; vertical-align: top;">₹${item.price.toFixed(2)}</td>
+        <td style="padding: 9px 10px; border: 1px solid #ccc; text-align: right; vertical-align: top;">₹${item.isFreeGift ? "0.00" : item.price.toFixed(2)}</td>
         <td style="padding: 9px 10px; border: 1px solid #ccc; text-align: center; vertical-align: top;">${item.quantity}</td>
         <td style="padding: 9px 10px; border: 1px solid #ccc; text-align: right; vertical-align: top;">₹${lineTotal}</td>
         <td style="padding: 9px 10px; border: 1px solid #ccc; text-align: center; vertical-align: top;">IGST</td>
@@ -278,10 +332,25 @@ ${escapeInvoiceHtml(addressBody)}</div>
               <td class="value">₹${totals.subtotal.toFixed(2)}</td>
             </tr>
             ${
-              totals.discount > 0
+              totals.promoDiscount > 0
                 ? `
             <tr>
-              <td class="label">Coupon Discount:</td>
+              <td class="label">Promotional Discount (15%):</td>
+              <td class="value">- ₹${totals.promoDiscount.toFixed(2)}</td>
+            </tr>`
+                : ""
+            }
+            ${
+              totals.couponDiscount > 0
+                ? `
+            <tr>
+              <td class="label">Coupon Discount${totals.couponCode ? ` (${escapeInvoiceHtml(totals.couponCode)})` : ""}:</td>
+              <td class="value">- ₹${totals.couponDiscount.toFixed(2)}</td>
+            </tr>`
+                : totals.promoDiscount === 0 && totals.discount > 0
+                ? `
+            <tr>
+              <td class="label">Discount:</td>
               <td class="value">- ₹${totals.discount.toFixed(2)}</td>
             </tr>`
                 : ""
@@ -292,6 +361,15 @@ ${escapeInvoiceHtml(addressBody)}</div>
             <tr>
               <td class="label">Shipping Charges:</td>
               <td class="value">₹${totals.shippingCharges.toFixed(2)}</td>
+            </tr>`
+                : ""
+            }
+            ${
+              totals.shippingDiscount > 0
+                ? `
+            <tr>
+              <td class="label">Shipping Discount (Free Delivery):</td>
+              <td class="value">- ₹${totals.shippingDiscount.toFixed(2)}</td>
             </tr>`
                 : ""
             }

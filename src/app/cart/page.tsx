@@ -5,18 +5,36 @@ import { useCart } from "../../context/CartContext";
 import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
 import Link from "next/link";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { trackInitiateCheckout, trackPurchase } from "../../lib/metaPixel";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
+import GuestOrderConfirmation, {
+  GuestCompletedOrderSummary,
+} from "../../../components/GuestOrderConfirmation";
+import {
+  AUTO_DISCOUNT_THRESHOLD,
+  calculateCartPricing,
+  FREE_DELIVERY_THRESHOLD,
+  FREE_PLANT_THRESHOLD,
+} from "../../lib/promotions";
 
 const COD_THRESHOLD = 1000;
 const MIN_PREPAID_ORDER = 449;
 const MIN_COD_ORDER = 349;
+const CHECKOUT_DRAFT_STORAGE_KEY = "gogreen_checkout_draft";
+
+function normalizePhoneDigits(value: string): string {
+  let digits = value.replace(/[^\d]/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  return digits;
+}
 
 interface AddressForm {
   fullName: string;
   phone: string;
+  email: string;
   line1: string;
   line2: string;
   city: string;
@@ -25,7 +43,7 @@ interface AddressForm {
 }
 
 const emptyForm: AddressForm = {
-  fullName: "", phone: "", line1: "", line2: "", city: "", state: "", pincode: "",
+  fullName: "", phone: "", email: "", line1: "", line2: "", city: "", state: "", pincode: "",
 };
 
 function buildAddressString(f: AddressForm): string {
@@ -49,39 +67,71 @@ export default function CartPage() {
   const { data: session } = useSession();
   const router = useRouter();
 
-  // Coupon states
+  // Coupon & free promotional plant states
   const [couponCode, setCouponCode] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
+  const [freePlantInfo, setFreePlantInfo] = useState<{
+    configured: boolean;
+    available: boolean;
+    product: { id: string; name: string; category: string; image: string | null; stock: number } | null;
+  }>({ configured: false, available: false, product: null });
 
-  const discount = (() => {
-    if (!appliedCoupon) return 0;
-    if (appliedCoupon === "GOGREEN10") {
-      return totalPrice * 0.10;
-    }
-    if (appliedCoupon === "WELCOME100") {
-      if (totalPrice < 499) return 0;
-      return 100;
-    }
-    return 0;
-  })();
+  // Guest checkout states (direct checkout, no OTP required)
+  const [completedGuestOrder, setCompletedGuestOrder] =
+    useState<GuestCompletedOrderSummary | null>(null);
+  const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
+  const isSubmittingOrderRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
+
+  const nonCodItems = items.filter((item) => item.sellWithCod === false);
+  const hasNonCodItems = nonCodItems.length > 0;
+  const isUnderCodThreshold = totalPrice < COD_THRESHOLD;
+  const isCODEligible = isUnderCodThreshold && !hasNonCodItems;
+  const isNewAddress = selectedAddressId === "new" || savedAddresses.length === 0;
+  const rawTotalShipping = items.reduce((sum, item) => sum + (item.shippingCharge ?? 0) * item.quantity, 0);
+
+  const pricing = calculateCartPricing({
+    merchandiseSubtotal: totalPrice,
+    rawShipping: rawTotalShipping,
+    paymentMethod,
+    couponCode: appliedCoupon,
+  });
+
+  const discount = pricing.totalDiscount;
+  const totalShipping = pricing.netShipping;
+  const finalTotal = pricing.finalTotal;
+  const minPurchaseLimit = paymentMethod === "cod" ? MIN_COD_ORDER : MIN_PREPAID_ORDER;
+  const isMinLimitSatisfied = totalPrice >= minPurchaseLimit;
+
+  const freePlantProduct = freePlantInfo.product;
+  const reservedPaidQtyForGift = freePlantProduct
+    ? items.filter((i) => i.id === freePlantProduct.id).reduce((s, i) => s + i.quantity, 0)
+    : 0;
+  const showAwardedFreePlant =
+    pricing.freePlantEligible &&
+    freePlantInfo.available &&
+    freePlantProduct !== null &&
+    freePlantProduct.stock - reservedPaidQtyForGift >= 1;
 
   const handleApplyCoupon = () => {
     setCouponError(null);
     const code = couponCode.trim().toUpperCase();
     if (!code) return;
 
-    if (code === "GOGREEN10") {
-      setAppliedCoupon("GOGREEN10");
-    } else if (code === "WELCOME100") {
-      if (totalPrice < 499) {
-        setCouponError("WELCOME100 requires a minimum subtotal of ₹499.");
-        return;
-      }
-      setAppliedCoupon("WELCOME100");
-    } else {
-      setCouponError("Invalid coupon code.");
+    const preview = calculateCartPricing({
+      merchandiseSubtotal: totalPrice,
+      rawShipping: rawTotalShipping,
+      paymentMethod,
+      couponCode: code,
+    });
+
+    if (preview.couponError) {
+      setCouponError(preview.couponError);
+      return;
     }
+
+    setAppliedCoupon(code);
   };
 
   const handleRemoveCoupon = () => {
@@ -90,17 +140,6 @@ export default function CartPage() {
     setCouponError(null);
   };
 
-  const nonCodItems = items.filter((item) => item.sellWithCod === false);
-  const hasNonCodItems = nonCodItems.length > 0;
-  const isUnderCodThreshold = totalPrice < COD_THRESHOLD;
-  const isCODEligible = isUnderCodThreshold && !hasNonCodItems;
-  const isNewAddress = selectedAddressId === "new" || savedAddresses.length === 0;
-  const totalShipping = items.reduce((sum, item) => sum + (item.shippingCharge ?? 0) * item.quantity, 0);
-  const codFee = paymentMethod === "cod" ? 49 : 0;
-  const finalTotal = Math.max(0, totalPrice - discount + totalShipping + codFee);
-  const minPurchaseLimit = paymentMethod === "cod" ? MIN_COD_ORDER : MIN_PREPAID_ORDER;
-  const isMinLimitSatisfied = totalPrice >= minPurchaseLimit;
-
   // Build the final shipping address string
   const shippingAddress = isNewAddress
     ? buildAddressString(addressForm)
@@ -108,11 +147,68 @@ export default function CartPage() {
 
   useEffect(() => {
     setMounted(true);
+
+    // Restore preserved checkout form on page load / refresh
+    try {
+      const savedDraft = localStorage.getItem(CHECKOUT_DRAFT_STORAGE_KEY);
+      if (savedDraft) {
+        const parsed = JSON.parse(savedDraft);
+        if (parsed.addressForm && typeof parsed.addressForm === "object") {
+          setAddressForm((prev) => ({ ...prev, ...parsed.addressForm }));
+        }
+        if (parsed.paymentMethod === "cod" || parsed.paymentMethod === "prepaid") {
+          setPaymentMethod(parsed.paymentMethod);
+        }
+        if (typeof parsed.appliedCoupon === "string" && parsed.appliedCoupon) {
+          setAppliedCoupon(parsed.appliedCoupon);
+          setCouponCode(parsed.appliedCoupon);
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+
     const script = document.createElement("script");
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
     script.async = true;
     document.body.appendChild(script);
+
+    // Fetch configured free promotional plant info (read-only)
+    fetch("/api/promotions/free-plant")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data === "object") {
+          setFreePlantInfo({
+            configured: Boolean(data.configured),
+            available: Boolean(data.available),
+            product: data.product || null,
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  // Reset checkout idempotency key when cart items, payment method, or coupon change
+  useEffect(() => {
+    idempotencyKeyRef.current = null;
+  }, [items, paymentMethod, appliedCoupon, shippingAddress]);
+
+  // Persist customer checkout form inputs across refreshes / steps
+  useEffect(() => {
+    if (!mounted) return;
+    try {
+      localStorage.setItem(
+        CHECKOUT_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          addressForm,
+          paymentMethod,
+          appliedCoupon,
+        })
+      );
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [mounted, addressForm, paymentMethod, appliedCoupon]);
 
   useEffect(() => {
     if (!isCODEligible) setPaymentMethod("prepaid");
@@ -161,21 +257,29 @@ export default function CartPage() {
     </div>
   );
 
-  const handleCheckout = async () => {
-    if (!session) { router.push("/login?callbackUrl=/cart"); return; }
-
-    // Validate address form if using new address
-    if (isNewAddress) {
-      const { fullName, phone, line1, city, state, pincode } = addressForm;
-      if (!fullName || !phone || !line1 || !city || !state || !pincode) {
-        alert("Please fill in all required address fields.");
-        return;
-      }
-      if (!/^\d{10}$/.test(phone)) { alert("Please enter a valid 10-digit phone number."); return; }
-      if (!/^\d{6}$/.test(pincode)) { alert("Please enter a valid 6-digit pincode."); return; }
+  const clearGuestCheckoutDraft = () => {
+    try {
+      localStorage.removeItem(CHECKOUT_DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore
     }
+  };
 
-    if (!shippingAddress.trim()) { alert("Please provide a shipping address."); return; }
+  const executeOrderPlacement = async () => {
+    if (isSubmittingOrderRef.current) return;
+    isSubmittingOrderRef.current = true;
+    setCheckoutNotice(null);
+
+    const activePhone = normalizePhoneDigits(addressForm.phone);
+    const activeEmail = addressForm.email.trim() || undefined;
+
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    }
+    const idempotencyKey = idempotencyKeyRef.current;
 
     const checkoutItemsSnapshot = items.map((i) => ({
       id: i.id,
@@ -194,61 +298,149 @@ export default function CartPage() {
         const res = await fetch("/api/checkout", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ 
-            items, 
-            shippingAddress, 
+          body: JSON.stringify({
+            items,
+            shippingAddress,
             paymentMethod: "cod",
             couponCode: appliedCoupon || undefined,
+            phone: activePhone || undefined,
+            customerName: addressForm.fullName.trim() || undefined,
+            email: activeEmail,
+            idempotencyKey,
           }),
         });
         const data = await res.json();
-        if (!res.ok) { alert(data.message || "Failed to create order"); setLoading(false); return; }
+        if (!res.ok) {
+          if (res.status === 400 || res.status === 409) {
+            idempotencyKeyRef.current = null;
+          }
+          setCheckoutNotice(data.message || "Failed to create order");
+          return;
+        }
+
         trackPurchase({
           orderId: data.orderDbId,
           items: checkoutItemsSnapshot,
           totalValue: typeof data.totalAmount === "number" ? data.totalAmount : checkoutTotalSnapshot,
         });
-        clearCart(); 
-        alert("Order placed! You will pay ₹" + finalTotal.toFixed(2) + " on delivery (includes shipping and ₹49 COD fee)."); 
-        router.push("/orders");
-        setLoading(false);
+        idempotencyKeyRef.current = null;
+        clearCart();
+
+        if (!session?.user?.id) {
+          clearGuestCheckoutDraft();
+          setCompletedGuestOrder({
+            orderId: data.orderDbId,
+            paymentMethod: "cod",
+            totalAmount: typeof data.totalAmount === "number" ? data.totalAmount : checkoutTotalSnapshot,
+            shippingAddress,
+            customerName: addressForm.fullName.trim() || "Valued Customer",
+            phone: activePhone,
+            canActivateAccount: Boolean(data.canActivateAccount),
+            activationToken: data.activationToken,
+          });
+        } else {
+          alert(
+            "Order placed! You will pay ₹" +
+              finalTotal.toFixed(2) +
+              " on delivery (includes shipping and ₹49 COD fee)."
+          );
+          router.push("/orders");
+        }
         return;
       }
 
       const res = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ 
-          items, 
-          shippingAddress, 
+        body: JSON.stringify({
+          items,
+          shippingAddress,
           paymentMethod: "prepaid",
           couponCode: appliedCoupon || undefined,
-          discount: discount
+          discount,
+          phone: activePhone || undefined,
+          customerName: addressForm.fullName.trim() || undefined,
+          email: activeEmail,
+          idempotencyKey,
         }),
       });
       const orderData = await res.json();
-      if (!res.ok) { alert(orderData.message || "Failed to create order"); setLoading(false); return; }
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 409) {
+          idempotencyKeyRef.current = null;
+        }
+        setCheckoutNotice(orderData.message || "Failed to initiate checkout");
+        return;
+      }
+
+      const guestTokenToUse = session?.user?.id ? undefined : orderData.guestToken;
 
       if (orderData.isMock) {
         const verifyRes = await fetch("/api/verify", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ razorpay_payment_id: "pay_mock_" + Math.random().toString(36).substring(2, 9), razorpay_order_id: orderData.id, razorpay_signature: "mock_signature", orderDbId: orderData.orderDbId, isMock: true }),
+          body: JSON.stringify({
+            razorpay_payment_id: "pay_mock_" + Math.random().toString(36).substring(2, 9),
+            razorpay_order_id: orderData.id,
+            razorpay_signature: "mock_signature",
+            guestToken: guestTokenToUse,
+            isMock: true,
+          }),
         });
+        const verifyData = await verifyRes.json();
         if (verifyRes.ok) {
           trackPurchase({
-            orderId: orderData.orderDbId,
+            orderId: verifyData.orderId || orderData.id,
             items: checkoutItemsSnapshot,
             totalValue: checkoutTotalSnapshot,
           });
+          idempotencyKeyRef.current = null;
           clearCart();
-          alert("Order placed successfully!");
-          router.push("/orders");
+
+          if (!session?.user?.id) {
+            clearGuestCheckoutDraft();
+            setCompletedGuestOrder({
+              orderId: verifyData.orderId,
+              paymentMethod: "prepaid",
+              totalAmount:
+                typeof verifyData.totalAmount === "number"
+                  ? verifyData.totalAmount
+                  : checkoutTotalSnapshot,
+              shippingAddress,
+              customerName: addressForm.fullName.trim() || "Valued Customer",
+              phone: activePhone,
+              canActivateAccount: Boolean(verifyData.canActivateAccount),
+              activationToken: verifyData.activationToken,
+            });
+          } else {
+            alert("Order placed successfully!");
+            router.push("/orders");
+          }
+        } else {
+          setCheckoutNotice(verifyData.message || "Failed to verify order payment.");
         }
-        else alert("Failed to place order.");
-        setLoading(false);
         return;
       }
+
+      const reportPaymentAttemptStatus = async (
+        status: "FAILED" | "CANCELLED",
+        reason?: string
+      ) => {
+        try {
+          await fetch("/api/checkout/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              razorpayOrderId: orderData.id,
+              status,
+              reason,
+              guestToken: guestTokenToUse,
+            }),
+          });
+        } catch {
+          // Non-fatal cleanup
+        }
+      };
 
       const options = {
         key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
@@ -257,33 +449,118 @@ export default function CartPage() {
         name: "GoGreen Nursery",
         description: "Plant Purchase",
         order_id: orderData.id,
-        handler: async (response: { razorpay_payment_id: string; razorpay_order_id: string; razorpay_signature: string }) => {
-          const verifyRes = await fetch("/api/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...response, orderDbId: orderData.orderDbId }) });
+        handler: async (response: {
+          razorpay_payment_id: string;
+          razorpay_order_id: string;
+          razorpay_signature: string;
+        }) => {
+          const verifyRes = await fetch("/api/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...response,
+              guestToken: guestTokenToUse,
+            }),
+          });
+          const verifyData = await verifyRes.json();
           if (verifyRes.ok) {
             trackPurchase({
-              orderId: orderData.orderDbId,
+              orderId: verifyData.orderId || orderData.id,
               items: checkoutItemsSnapshot,
               totalValue: checkoutTotalSnapshot,
             });
+            idempotencyKeyRef.current = null;
             clearCart();
-            alert("Payment successful! Order placed.");
-            router.push("/orders");
+
+            if (!session?.user?.id) {
+              clearGuestCheckoutDraft();
+              setCompletedGuestOrder({
+                orderId: verifyData.orderId,
+                paymentMethod: "prepaid",
+                totalAmount:
+                  typeof verifyData.totalAmount === "number"
+                    ? verifyData.totalAmount
+                    : checkoutTotalSnapshot,
+                shippingAddress,
+                customerName: addressForm.fullName.trim() || "Valued Customer",
+                phone: activePhone,
+                canActivateAccount: Boolean(verifyData.canActivateAccount),
+                activationToken: verifyData.activationToken,
+              });
+            } else {
+              alert("Payment successful! Order placed.");
+              router.push("/orders");
+            }
+          } else {
+            setCheckoutNotice(verifyData.message || "Payment verification failed.");
           }
-          else alert("Payment verification failed.");
         },
-        prefill: { name: session.user?.name || "Customer", email: session.user?.email || "", contact: addressForm.phone || "9999999999" },
+        modal: {
+          ondismiss: () => {
+            idempotencyKeyRef.current = null;
+            reportPaymentAttemptStatus("CANCELLED", "Customer closed payment window");
+            setCheckoutNotice("Payment was cancelled. No order has been placed.");
+          },
+        },
+        prefill: {
+          name: session?.user?.name || addressForm.fullName || "Customer",
+          email: session?.user?.email || "",
+          contact: activePhone || "",
+        },
         theme: { color: "#2e7d32" },
       };
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rzp1 = new (window as { Razorpay?: any }).Razorpay(options);
-      rzp1.on("payment.failed", (r: { error: { description: string } }) => alert("Payment failed: " + r.error.description));
+      rzp1.on("payment.failed", (r: { error: { description: string } }) => {
+        idempotencyKeyRef.current = null;
+        reportPaymentAttemptStatus("FAILED", r.error.description);
+        setCheckoutNotice("Payment failed: " + r.error.description + ". No order has been placed.");
+      });
       rzp1.open();
     } catch (error) {
       console.error("Checkout error", error);
-      alert("An unexpected error occurred");
+      setCheckoutNotice("An unexpected error occurred during checkout. Please try again.");
     } finally {
       setLoading(false);
+      isSubmittingOrderRef.current = false;
     }
+  };
+
+  const handleCheckout = async () => {
+    setCheckoutNotice(null);
+
+    // Validate address form if using new address (for guests and logged-in users choosing new address)
+    if (isNewAddress) {
+      const { fullName, phone, line1, city, state, pincode } = addressForm;
+      if (!fullName.trim() || !phone.trim() || !line1.trim() || !city.trim() || !state.trim() || !pincode.trim()) {
+        setCheckoutNotice("Please fill in all required delivery fields (Name, Phone, Address, City, State, Pincode).");
+        return;
+      }
+      const cleanPhone = normalizePhoneDigits(phone);
+      if (!cleanPhone) {
+        setCheckoutNotice("Please enter a valid 10-digit mobile number.");
+        return;
+      }
+      if (!/^\d{6}$/.test(pincode.trim())) {
+        setCheckoutNotice("Please enter a valid 6-digit pincode.");
+        return;
+      }
+    }
+
+    if (!shippingAddress.trim()) {
+      setCheckoutNotice("Please provide a shipping address.");
+      return;
+    }
+
+    if (!session?.user?.id && addressForm.email.trim()) {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(addressForm.email.trim())) {
+        setCheckoutNotice("Please enter a valid email address or leave it blank.");
+        return;
+      }
+    }
+
+    await executeOrderPlacement();
   };
 
   return (
@@ -291,9 +568,13 @@ export default function CartPage() {
       <Navbar />
       <main className="flex-1 pt-24 pb-16 bg-transparent min-h-screen">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <h1 className="text-4xl font-heading font-bold text-brand-secondary italic mb-8">Your Cart</h1>
+          <h1 className="text-4xl font-heading font-bold text-brand-secondary italic mb-8">
+            {completedGuestOrder ? "Order Confirmation" : "Your Cart"}
+          </h1>
 
-          {items.length === 0 ? (
+          {completedGuestOrder ? (
+            <GuestOrderConfirmation order={completedGuestOrder} />
+          ) : items.length === 0 ? (
             <div className="text-center py-20 bg-white rounded-3xl shadow-sm border border-brand/5">
               <div className="text-6xl mb-6">🛒</div>
               <h2 className="text-2xl font-bold text-brand-secondary mb-2">Your cart is empty</h2>
@@ -334,6 +615,45 @@ export default function CartPage() {
                     </div>
                   </div>
                 ))}
+
+                {/* Free Promotional Plant Row (Locked at ₹0, qty 1) */}
+                {showAwardedFreePlant && freePlantProduct && (
+                  <div className="flex items-center gap-3 bg-emerald-50 p-3 sm:p-5 rounded-2xl shadow-sm border-2 border-emerald-200">
+                    <div className="w-16 h-16 sm:w-20 sm:h-20 bg-white rounded-xl overflow-hidden shrink-0 border border-emerald-200">
+                      {freePlantProduct.image ? (
+                        <img
+                          src={freePlantProduct.image}
+                          alt={freePlantProduct.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-full items-center justify-center text-2xl">🎁</span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-full bg-emerald-600 text-white uppercase tracking-wider mb-1">
+                        FREE GIFT • Orders ≥ ₹{FREE_PLANT_THRESHOLD}
+                      </span>
+                      <h3 className="text-sm font-bold text-emerald-900 truncate">
+                        {freePlantProduct.name}
+                      </h3>
+                      <p className="text-[11px] text-emerald-700 font-semibold">
+                        Promotional free plant (1 per qualifying order)
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="text-sm font-black text-emerald-700">₹0.00</span>
+                      <p className="text-[10px] text-emerald-700/70 font-semibold">Qty: 1</p>
+                    </div>
+                  </div>
+                )}
+
+                {pricing.freePlantEligible && !showAwardedFreePlant && (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium">
+                    🎁 Your order qualifies for the free plant offer (≥ ₹{FREE_PLANT_THRESHOLD}), but the promotional gift plant is currently{" "}
+                    {freePlantInfo.configured ? "out of stock" : "being assigned by our nursery team"}. No extra charge has been added.
+                  </div>
+                )}
               </div>
 
               {/* ── Order Summary Panel ── */}
@@ -349,7 +669,19 @@ export default function CartPage() {
 
                   {/* ── Shipping Address ── */}
                   <div className="border-t border-brand/10 pt-5">
-                    <p className="text-sm font-bold text-text-dark mb-3">Shipping Address</p>
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <p className="text-sm font-bold text-text-dark">
+                        {session ? "Shipping Address" : "Guest Checkout & Delivery Details"}
+                      </p>
+                      {!session && (
+                        <Link
+                          href="/login?callbackUrl=/cart"
+                          className="text-[11px] font-bold text-brand-secondary hover:underline"
+                        >
+                          Have an account? Log in
+                        </Link>
+                      )}
+                    </div>
 
                     {/* Saved addresses */}
                     {savedAddresses.length > 0 && (
@@ -370,8 +702,9 @@ export default function CartPage() {
                     {/* Address form */}
                     {isNewAddress && (
                       <div className="grid grid-cols-2 gap-2 mt-2">
-                        {field("fullName", "Full Name", "Subhrojit Das", true, "text", false)}
-                        {field("phone", "Phone Number", "9876543210", true, "tel", false)}
+                        {field("fullName", "Full Name", "", true, "text", false)}
+                        {field("phone", "Phone Number", "", true, "tel", false)}
+                        {!session && field("email", "Email Address (optional)", "", false, "email", false)}
                         {field("line1", "Address Line 1", "House / Flat / Building no.", true, "text", false)}
                         {field("line2", "Address Line 2", "Street, Area, Landmark (optional)", false, "text", false)}
                         {field("city", "City", "Kolkata", true, "text", true)}
@@ -452,29 +785,86 @@ export default function CartPage() {
                     {couponError && (
                       <p className="text-[11px] text-red-600 font-semibold">{couponError}</p>
                     )}
-                    {appliedCoupon && (
+                    {appliedCoupon && pricing.couponSupersededMessage && (
+                      <p className="text-[11px] text-amber-700 font-semibold">
+                        ℹ️ {pricing.couponSupersededMessage}
+                      </p>
+                    )}
+                    {appliedCoupon && !pricing.couponSupersededMessage && pricing.appliedCouponCode && (
                       <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
-                        <span>🎉</span> Coupon {appliedCoupon} applied successfully!
+                        <span>🎉</span> Coupon {pricing.appliedCouponCode} applied successfully!
                       </p>
                     )}
                   </div>
 
                   {/* ── Total + CTA ── */}
                   <div className="border-t border-brand/10 pt-5 space-y-2">
+                    {/* Offer progress hints */}
+                    {(!pricing.freeDeliveryEligible ||
+                      !pricing.freePlantEligible ||
+                      !pricing.autoDiscountEligible) && (
+                      <div className="p-3 rounded-xl bg-brand-hero/50 border border-brand/10 text-[11px] text-text-dark/75 space-y-1 mb-2">
+                        {!pricing.freeDeliveryEligible && (
+                          <p>
+                            🚚 Add <strong>₹{(FREE_DELIVERY_THRESHOLD - totalPrice).toFixed(2)}</strong> more for <strong>Free Delivery</strong>
+                          </p>
+                        )}
+                        {!pricing.freePlantEligible && (
+                          <p>
+                            🪴 Add <strong>₹{(FREE_PLANT_THRESHOLD - totalPrice).toFixed(2)}</strong> more for <strong>One Free Plant</strong>
+                          </p>
+                        )}
+                        {!pricing.autoDiscountEligible && (
+                          <p>
+                            🌿 Add <strong>₹{(AUTO_DISCOUNT_THRESHOLD - totalPrice).toFixed(2)}</strong> more for <strong>15% OFF automatically</strong>
+                          </p>
+                        )}
+                      </div>
+                    )}
+
                     <div className="flex justify-between items-center text-sm text-text-dark/70">
                       <span>Subtotal</span>
-                      <span>₹{totalPrice.toFixed(2)}</span>
+                      <span>₹{pricing.subtotalAmount.toFixed(2)}</span>
                     </div>
-                    {discount > 0 && (
+                    {pricing.promoDiscount > 0 && (
                       <div className="flex justify-between items-center text-sm text-emerald-700 font-semibold bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-100/50">
-                        <span>Coupon Discount ({appliedCoupon})</span>
-                        <span>- ₹{discount.toFixed(2)}</span>
+                        <span>Auto Promo (15% OFF ≥ ₹{AUTO_DISCOUNT_THRESHOLD})</span>
+                        <span>- ₹{pricing.promoDiscount.toFixed(2)}</span>
+                      </div>
+                    )}
+                    {pricing.couponDiscount > 0 && pricing.appliedCouponCode && (
+                      <div className="flex justify-between items-center text-sm text-emerald-700 font-semibold bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-100/50">
+                        <span>Coupon Discount ({pricing.appliedCouponCode})</span>
+                        <span>- ₹{pricing.couponDiscount.toFixed(2)}</span>
                       </div>
                     )}
                     <div className="flex justify-between items-center text-sm text-text-dark/70">
                       <span>Shipping Charges</span>
-                      <span>{totalShipping > 0 ? `₹${totalShipping.toFixed(2)}` : "Free"}</span>
+                      <span>
+                        {pricing.freeDeliveryEligible && pricing.shippingAmount > 0 ? (
+                          <span className="flex items-center gap-1.5">
+                            <span className="line-through text-text-dark/40">₹{pricing.shippingAmount.toFixed(2)}</span>
+                            <span className="font-bold text-emerald-700">Free</span>
+                          </span>
+                        ) : totalShipping > 0 ? (
+                          `₹${totalShipping.toFixed(2)}`
+                        ) : (
+                          "Free"
+                        )}
+                      </span>
                     </div>
+                    {pricing.shippingDiscount > 0 && (
+                      <div className="flex justify-between items-center text-xs text-emerald-700 font-semibold bg-emerald-50 px-3 py-1 rounded-lg border border-emerald-100/50">
+                        <span>Shipping Discount (Free ≥ ₹{FREE_DELIVERY_THRESHOLD})</span>
+                        <span>- ₹{pricing.shippingDiscount.toFixed(2)}</span>
+                      </div>
+                    )}
+                    {showAwardedFreePlant && freePlantProduct && (
+                      <div className="flex justify-between items-center text-xs text-emerald-700 font-bold bg-emerald-50 px-3 py-1 rounded-lg border border-emerald-100/50">
+                        <span className="truncate pr-2">Free Plant: {freePlantProduct.name}</span>
+                        <span className="shrink-0">FREE</span>
+                      </div>
+                    )}
                     {paymentMethod === "cod" && (
                       <div className="flex justify-between items-center text-xs text-amber-700 font-bold bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-100/50">
                         <span>Cash on Delivery Fee</span>
@@ -500,12 +890,28 @@ export default function CartPage() {
                       </div>
                     )}
 
+                    {checkoutNotice && (
+                      <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-semibold mb-3">
+                        {checkoutNotice}
+                      </div>
+                    )}
+
+                    {!session && (
+                      <div className="p-3 bg-brand-hero/50 border border-brand/10 rounded-xl text-xs text-text-dark/75 mb-3">
+                        No account needed — place your order directly using your delivery details above.
+                      </div>
+                    )}
+
                     <button
                       onClick={handleCheckout}
                       disabled={loading || !isMinLimitSatisfied}
                       className="w-full bg-brand-secondary text-white py-4 rounded-xl font-bold hover:bg-brand-topbar transition-colors shadow-lg flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {loading ? "Processing..." : paymentMethod === "cod" ? "Place Order (COD)" : "Pay Now"}
+                      {loading
+                        ? "Processing..."
+                        : paymentMethod === "cod"
+                        ? "Place Order (COD)"
+                        : "Pay Now"}
                       {!loading && (
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
                           <path strokeLinecap="round" strokeLinejoin="round" d="M17.25 8.25L21 12m0 0l-3.75 3.75M21 12H3" />

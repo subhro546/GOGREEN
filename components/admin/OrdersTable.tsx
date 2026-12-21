@@ -33,6 +33,7 @@ interface OrderItem {
   id: string;
   price: number;
   quantity: number;
+  isFreeGift?: boolean;
   product: {
     name: string;
     description: string;
@@ -65,9 +66,23 @@ interface Order {
   };
   totalAmount: number;
   discount: number;
+  subtotalAmount?: number | null;
+  promoDiscount?: number;
+  couponDiscount?: number;
+  couponCode?: string | null;
+  shippingAmount?: number;
+  shippingDiscount?: number;
+  codFee?: number;
+  freePlantProductId?: string | null;
+  freePlantName?: string | null;
+  paymentMethod?: string;
+  paymentStatus?: string;
+  guestPhone?: string | null;
+  customerName?: string | null;
   status: string;
   shippingAddress: string;
   razorpayOrderId: string | null;
+  razorpayPaymentId?: string | null;
   shippingProvider?: string | null;
   awbNumber?: string | null;
   shippedAt?: string | null;
@@ -767,12 +782,25 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                         </h4>
                         <span
                           className={`px-1.5 py-0.5 text-[9px] font-black rounded ${
-                            order.razorpayOrderId?.startsWith("cod_")
+                            order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
                               ? "bg-amber-100 text-amber-800 border border-amber-200"
                               : "bg-blue-100 text-blue-800 border border-blue-200"
                           }`}
                         >
-                          {order.razorpayOrderId?.startsWith("cod_") ? "COD" : "PREPAID"}
+                          {order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
+                            ? "COD"
+                            : "PREPAID"}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 text-[9px] font-black rounded ${
+                            (order.paymentStatus || "").toUpperCase() === "PAID"
+                              ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                              : (order.paymentStatus || "").toUpperCase() === "CANCELLED"
+                              ? "bg-red-100 text-red-700 border border-red-200"
+                              : "bg-yellow-100 text-yellow-800 border border-yellow-200"
+                          }`}
+                        >
+                          {order.paymentStatus || (order.razorpayOrderId?.startsWith("cod_") ? "UNPAID" : "PAID")}
                         </span>
                         {order.shippingProvider && order.awbNumber && (
                           <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-mono">
@@ -789,8 +817,14 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                   <div className="flex flex-wrap items-center justify-between md:justify-end gap-x-6 gap-y-3">
                     {/* Customer details info */}
                     <div className="min-w-[150px]">
-                      <p className="font-bold text-xs sm:text-sm text-text-dark">{order.user.name || "Guest"}</p>
-                      <p className="text-[10px] sm:text-xs text-text-dark/50">{order.user.email}</p>
+                      <p className="font-bold text-xs sm:text-sm text-text-dark">
+                        {order.customerName || order.user.name || "Guest"}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-text-dark/50">
+                        {order.user.email.endsWith("@guest.gogreen.local")
+                          ? `Guest • ${order.guestPhone || "Verified Phone"}`
+                          : order.user.email}
+                      </p>
                     </div>
 
                     {/* Status Badge */}
@@ -953,7 +987,14 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                                 </div>
 
                                 <div className="flex-1 min-w-0">
-                                  <h6 className="font-bold text-text-dark text-xs sm:text-sm truncate">{item.product.name}</h6>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <h6 className="font-bold text-text-dark text-xs sm:text-sm truncate">{item.product.name}</h6>
+                                    {item.isFreeGift && (
+                                      <span className="px-1.5 py-0.5 text-[9px] font-black rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                        FREE GIFT
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-[10px] text-text-dark/50 mt-1 font-mono">
                                     {item.product.sku ? `SKU: ${item.product.sku}` : "No SKU"} |{" "}
                                     {item.product.weight ? `Weight: ${item.product.weight} kg` : "No Weight"}
@@ -962,10 +1003,10 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
 
                                 <div className="text-right shrink-0 mr-2">
                                   <p className="font-bold text-brand-secondary text-xs sm:text-sm">
-                                    ₹{(item.quantity * item.price).toFixed(2)}
+                                    {item.isFreeGift ? "FREE" : `₹${(item.quantity * item.price).toFixed(2)}`}
                                   </p>
                                   <p className="text-[9px] text-text-dark/50">
-                                    {item.quantity} × ₹{item.price.toFixed(2)}
+                                    {item.quantity} × ₹{item.isFreeGift ? "0.00" : item.price.toFixed(2)}
                                   </p>
                                 </div>
 
@@ -1079,16 +1120,75 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                         <div className="flex flex-wrap justify-between gap-2 text-xs text-text-dark/60 pb-2 border-b border-brand/5">
                           <p>
                             <strong>Payment Info:</strong>{" "}
-                            {order.razorpayOrderId?.startsWith("cod_")
-                              ? `COD (${order.razorpayOrderId})`
+                            {order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
+                              ? `COD (${order.paymentStatus || "UNPAID"})`
+                              : order.razorpayPaymentId
+                              ? `Razorpay ${order.paymentStatus || "PAID"} (${order.razorpayPaymentId})`
                               : order.razorpayOrderId
                               ? `Razorpay (${order.razorpayOrderId})`
-                              : "Mock checkout"}
+                              : "Prepaid"}
                           </p>
                           <p><strong>Date Placed:</strong> {mounted ? new Date(order.createdAt).toLocaleString() : ""}</p>
                         </div>
-                        <div className="flex justify-between font-bold text-text-dark text-base pt-2">
-                          <span>Total Paid Amount:</span>
+
+                        {/* Detailed Promotional & Charge Breakdown */}
+                        <div className="space-y-1.5 text-xs text-text-dark/75 pb-2 border-b border-brand/5">
+                          <div className="flex justify-between">
+                            <span>Merchandise Subtotal</span>
+                            <span className="font-semibold">
+                              ₹{(
+                                typeof order.subtotalAmount === "number" && order.subtotalAmount > 0
+                                  ? order.subtotalAmount
+                                  : order.items
+                                      .filter((i) => !i.isFreeGift)
+                                      .reduce((s, i) => s + i.price * i.quantity, 0)
+                              ).toFixed(2)}
+                            </span>
+                          </div>
+                          {(order.promoDiscount || 0) > 0 && (
+                            <div className="flex justify-between text-emerald-700 font-semibold">
+                              <span>Promotional Discount (Auto 15%)</span>
+                              <span>- ₹{(order.promoDiscount || 0).toFixed(2)}</span>
+                            </div>
+                          )}
+                          {(order.couponDiscount || 0) > 0 && (
+                            <div className="flex justify-between text-emerald-700 font-semibold">
+                              <span>Coupon Discount{order.couponCode ? ` (${order.couponCode})` : ""}</span>
+                              <span>- ₹{(order.couponDiscount || 0).toFixed(2)}</span>
+                            </div>
+                          )}
+                          {!(order.promoDiscount || 0) && !(order.couponDiscount || 0) && order.discount > 0 && (
+                            <div className="flex justify-between text-emerald-700 font-semibold">
+                              <span>Discount</span>
+                              <span>- ₹{order.discount.toFixed(2)}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between">
+                            <span>Shipping Charges</span>
+                            <span>₹{(order.shippingAmount || 0).toFixed(2)}</span>
+                          </div>
+                          {(order.shippingDiscount || 0) > 0 && (
+                            <div className="flex justify-between text-emerald-700 font-semibold">
+                              <span>Shipping Discount (Free Delivery)</span>
+                              <span>- ₹{(order.shippingDiscount || 0).toFixed(2)}</span>
+                            </div>
+                          )}
+                          {(order.codFee || 0) > 0 && (
+                            <div className="flex justify-between text-amber-700 font-semibold">
+                              <span>COD Handling Fee</span>
+                              <span>+ ₹{(order.codFee || 0).toFixed(2)}</span>
+                            </div>
+                          )}
+                          {order.freePlantName && (
+                            <div className="flex justify-between text-emerald-800 font-bold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-100">
+                              <span>Free Promotional Plant</span>
+                              <span>{order.freePlantName} (₹0.00)</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex justify-between font-bold text-text-dark text-base pt-1">
+                          <span>Final Order Value ({order.paymentStatus || "PAID"}):</span>
                           <span className="text-brand-secondary">₹{order.totalAmount.toFixed(2)}</span>
                         </div>
                         <div className="pt-3 border-t border-brand/10 flex justify-end">

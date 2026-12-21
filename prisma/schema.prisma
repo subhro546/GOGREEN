@@ -14,8 +14,10 @@ model User {
   id        String   @id @default(cuid())
   name      String?
   email     String   @unique
+  phone     String?  @unique
   password  String
   role      String   @default("USER") // USER or ADMIN
+  isGuest   Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   orders    Order[]
@@ -62,32 +64,94 @@ model Product {
 }
 
 model Order {
-  id               String      @id @default(cuid())
-  userId           String
-  user             User        @relation(fields: [userId], references: [id])
-  totalAmount      Float
-  discount         Float       @default(0)
-  status           String      @default("PENDING") // PENDING, APPROVED, PAID, SHIPPED, DELIVERED, CANCELLED
-  shippingAddress  String
-  razorpayOrderId  String?
-  shippingProvider String?
-  awbNumber        String?
-  shippedAt        DateTime?
-  createdAt        DateTime    @default(now())
-  updatedAt        DateTime    @updatedAt
-  items            OrderItem[]
+  id                 String      @id @default(cuid())
+  userId             String
+  user               User        @relation(fields: [userId], references: [id])
+  totalAmount        Float
+  discount           Float       @default(0)
+  subtotalAmount     Float?
+  promoDiscount      Float       @default(0)
+  couponDiscount     Float       @default(0)
+  couponCode         String?
+  shippingAmount     Float       @default(0)
+  shippingDiscount   Float       @default(0)
+  codFee             Float       @default(0)
+  freePlantProductId String?
+  freePlantName      String?
+  paymentMethod      String      @default("PREPAID") // COD or PREPAID
+  paymentStatus      String      @default("PAID") // UNPAID, PENDING, PAID, CANCELLED
+  status             String      @default("PENDING") // PENDING, APPROVED, PAID, SHIPPED, DELIVERED, CANCELLED
+  shippingAddress    String
+  guestPhone         String?
+  customerName       String?
+  razorpayOrderId    String?
+  razorpayPaymentId  String?     @unique
+  shippingProvider   String?
+  awbNumber          String?
+  shippedAt          DateTime?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+  items              OrderItem[]
+}
+
+model PaymentAttempt {
+  id                String   @id @default(cuid())
+  userId            String
+  razorpayOrderId   String   @unique
+  razorpayPaymentId String?  @unique
+  status            String   @default("CREATED") // CREATED, PENDING, PAID, FAILED, CANCELLED, EXPIRED
+  amount            Float
+  currency          String   @default("INR")
+  subtotalAmount    Float
+  promoDiscount     Float    @default(0)
+  couponDiscount    Float    @default(0)
+  couponCode        String?
+  shippingAmount    Float    @default(0)
+  shippingDiscount  Float    @default(0)
+  freePlantId       String?
+  freePlantName     String?
+  shippingAddress   String
+  guestPhone        String?
+  customerName      String?
+  otpChallengeId    String?
+  itemsJson         String
+  idempotencyKey    String?
+  orderId           String?  @unique
+  failureReason     String?
+  expiresAt         DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status, expiresAt])
+}
+
+model OtpVerification {
+  id          String    @id @default(cuid())
+  phone       String
+  otpHash     String
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5)
+  expiresAt   DateTime
+  resendAfter DateTime
+  verifiedAt  DateTime?
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([phone, createdAt])
 }
 
 model OrderItem {
-  id        String   @id @default(cuid())
-  orderId   String
-  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  productId String
-  product   Product  @relation(fields: [productId], references: [id])
-  quantity  Int
-  price     Float
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id         String   @id @default(cuid())
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id])
+  quantity   Int
+  price      Float
+  isFreeGift Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 }
 
 model Address {

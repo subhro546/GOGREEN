@@ -42,6 +42,16 @@ import {
   trackPurchase,
   trackViewContent,
 } from "../src/lib/metaPixel";
+import {
+  normalizeIndianPhone,
+  phoneMatchesBoundary,
+  signGuestActivationToken,
+  verifyGuestActivationToken,
+} from "../src/lib/guestAuth";
+import { PROMOTIONAL_ANNOUNCEMENTS } from "../src/lib/announcements";
+import { calculateCartPricing } from "../src/lib/promotions";
+import fs from "node:fs";
+import path from "node:path";
 
 // Mock Product Repository for testing business logic
 class MockProductRepository implements IProductRepository {
@@ -110,15 +120,23 @@ async function runTests() {
       { id: "p1", name: "Money Plant", price: 599, stock: 10, shippingCharge: 0 },
     ]);
     const mockOrderRepo = new MockOrderRepository();
-    const service = new CheckoutService(mockProductRepo, mockOrderRepo);
+    const attempts: any[] = [];
+    const mockAttemptRepo = {
+      async create(data: any) {
+        attempts.push(data);
+        return { id: "att_1", razorpayOrderId: data.razorpayOrderId };
+      },
+    };
+    const service = new CheckoutService(mockProductRepo, mockOrderRepo, mockAttemptRepo);
 
     // Attacker passes fraudulent client price of ₹1 instead of ₹599
     const items = [{ id: "p1", quantity: 1, price: 1 } as any];
-    const res = await service.processCheckout("user_123", items, "221B Baker St", "prepaid");
+    await service.processCheckout("user_123", items, "221B Baker St", "prepaid");
 
-    assert.ok(mockOrderRepo.createdOrders.length > 0, "Order should be created");
-    const createdOrder = mockOrderRepo.createdOrders[0];
-    const lineItem = createdOrder.items.create[0];
+    assert.strictEqual(mockOrderRepo.createdOrders.length, 0, "Prepaid initiation must not create a confirmed Order");
+    assert.strictEqual(attempts.length, 1, "PaymentAttempt should be created");
+    const createdAttempt = attempts[0];
+    const lineItem = JSON.parse(createdAttempt.itemsJson)[0];
 
     assert.strictEqual(
       lineItem.price,
@@ -126,9 +144,9 @@ async function runTests() {
       `Price must be DB price ₹599, not client-supplied ₹1. Got: ₹${lineItem.price}`
     );
     assert.strictEqual(
-      createdOrder.totalAmount,
+      createdAttempt.amount,
       599,
-      `Total amount must be authoritative ₹599. Got: ₹${createdOrder.totalAmount}`
+      `Total amount must be authoritative ₹599. Got: ₹${createdAttempt.amount}`
     );
   });
 
@@ -187,7 +205,15 @@ async function runTests() {
       { id: "p_prepaid", name: "Large Plant", price: 449, stock: 20, shippingCharge: 0 },
     ]);
     const mockOrderRepo = new MockOrderRepository();
-    const service = new CheckoutService(mockProductRepo, mockOrderRepo);
+    const attempts: any[] = [];
+    const mockAttemptRepo = {
+      async create(data: any) {
+        const id = `att_${attempts.length + 1}`;
+        attempts.push({ ...data, id });
+        return { id, razorpayOrderId: data.razorpayOrderId };
+      },
+    };
+    const service = new CheckoutService(mockProductRepo, mockOrderRepo, mockAttemptRepo);
 
     // ₹150 prepaid order is rejected (< ₹449)
     await assert.rejects(
@@ -213,14 +239,16 @@ async function runTests() {
       /Minimum purchase amount for Cash on Delivery orders is ₹349/
     );
 
-    // ₹449 prepaid order is accepted and receives sequential order ID GGN001
+    // ₹449 prepaid order is accepted and creates a PaymentAttempt (not a confirmed Order yet)
     const res1 = await service.processCheckout("user_123", [{ id: "p_prepaid", quantity: 1 }], "Address", "prepaid");
     assert.strictEqual(res1.amount, 44900);
-    assert.strictEqual(res1.orderDbId, "GGN001");
+    assert.strictEqual(res1.attemptId, "att_1");
+    assert.strictEqual(mockOrderRepo.createdOrders.length, 0);
 
-    // Second prepaid order receives GGN002
+    // Second prepaid attempt receives att_2
     const res2 = await service.processCheckout("user_123", [{ id: "p_prepaid", quantity: 1 }], "Address", "prepaid");
-    assert.strictEqual(res2.orderDbId, "GGN002");
+    assert.strictEqual(res2.attemptId, "att_2");
+    assert.strictEqual(mockOrderRepo.createdOrders.length, 0);
   });
 
   await test("ORD-01: generateNextOrderId produces sequential GGN001, GGN002, ... IDs", async () => {
@@ -1054,6 +1082,348 @@ async function runTests() {
     } finally {
       delete (globalThis as any).window;
     }
+  });
+
+  // ── TEST CATEGORY 10: DIRECT GUEST CHECKOUT, ABUSE PROTECTION & PROMOTIONAL TICKER ──
+  console.log("\n10. Direct Guest Checkout (No OTP), COD Cap & Announcement Ticker Tests");
+
+  await test("GUEST-01: Phone normalization & boundary matching handle formats accurately", () => {
+    assert.strictEqual(normalizeIndianPhone("+91 98765 43210"), "9876543210");
+    assert.strictEqual(normalizeIndianPhone("09876543210"), "9876543210");
+    assert.strictEqual(normalizeIndianPhone("98765"), null);
+    assert.strictEqual(phoneMatchesBoundary("Riya\nPh: 9876543210\nKolkata", "9876543210"), true);
+    assert.strictEqual(phoneMatchesBoundary("Order #998765432101", "9876543210"), false);
+    assert.strictEqual(isPlaceholderEmail("guest_9876543210@guest.gogreen.local"), true);
+  });
+
+  await test("GUEST-02: Direct guest checkout validates phone, name, and 6-digit pincode server-side", async () => {
+    const mockProductRepo = new MockProductRepository([
+      { id: "p_val", name: "ZZ Plant", price: 599, stock: 5, shippingCharge: 0 },
+    ]);
+    const mockOrderRepo = new MockOrderRepository();
+    const service = new CheckoutService(mockProductRepo, mockOrderRepo);
+
+    // Invalid phone number
+    await assert.rejects(
+      async () =>
+        service.processCheckout(
+          "guest_user_v",
+          [{ id: "p_val", quantity: 1 }],
+          "Customer\nPh: 12345\nKolkata - 700001",
+          "prepaid",
+          undefined,
+          { guestPhone: "12345", customerName: "Customer", isGuestRecord: true }
+        ),
+      /Invalid phone number/
+    );
+
+    // Missing customer name
+    await assert.rejects(
+      async () =>
+        service.processCheckout(
+          "guest_user_v",
+          [{ id: "p_val", quantity: 1 }],
+          "Ph: 9000011111\nKolkata - 700001",
+          "prepaid",
+          undefined,
+          { guestPhone: "9000011111", customerName: "   ", isGuestRecord: true }
+        ),
+      /valid customer name/
+    );
+
+    // Missing 6-digit pincode
+    await assert.rejects(
+      async () =>
+        service.processCheckout(
+          "guest_user_v",
+          [{ id: "p_val", quantity: 1 }],
+          "Customer\nPh: 9000011111\nKolkata",
+          "prepaid",
+          undefined,
+          { guestPhone: "9000011111", customerName: "Customer", isGuestRecord: true }
+        ),
+      /6-digit pincode/
+    );
+  });
+
+  await test("GUEST-03: COD abuse protection blocks more than 2 active COD orders per guest phone", async () => {
+    const mockProductRepo = new MockProductRepository([
+      { id: "p_cod_cap", name: "Pothos", price: 400, stock: 5, shippingCharge: 0, sellWithCod: true },
+    ]);
+    const mockOrderRepo = new MockOrderRepository();
+    const service = new CheckoutService(
+      mockProductRepo,
+      mockOrderRepo,
+      undefined,
+      async () => 2 // Simulate 2 active PENDING/APPROVED COD orders already on this phone
+    );
+
+    await assert.rejects(
+      async () =>
+        service.processCheckout(
+          "guest_user_cap",
+          [{ id: "p_cod_cap", quantity: 1 }],
+          "Customer\nPh: 9000022222\nKolkata - 700001",
+          "cod",
+          undefined,
+          { guestPhone: "9000022222", customerName: "Customer", isGuestRecord: true }
+        ),
+      /already have 2 pending COD orders/
+    );
+  });
+
+  await test("GUEST-04: Direct guest PREPAID checkout succeeds without OTP & activation tokens verify safely", async () => {
+    const mockProductRepo = new MockProductRepository([
+      { id: "p_guest", name: "Monstera Deliciosa", price: 599, stock: 5, shippingCharge: 0 },
+    ]);
+    const mockOrderRepo = new MockOrderRepository();
+    const attempts: any[] = [];
+    const mockAttemptRepo = {
+      async create(data: any) {
+        attempts.push(data);
+        return { id: "att_guest_1", razorpayOrderId: data.razorpayOrderId };
+      },
+    };
+    const service = new CheckoutService(mockProductRepo, mockOrderRepo, mockAttemptRepo);
+
+    const prepaidRes = await service.processCheckout(
+      "guest_user_1",
+      [{ id: "p_guest", quantity: 1 }],
+      "Ananya\nPh: 9000033333\nKolkata - 700066",
+      "prepaid",
+      undefined,
+      {
+        guestPhone: "9000033333",
+        customerName: "Ananya",
+        isGuestRecord: true,
+      }
+    );
+
+    assert.strictEqual(prepaidRes.attemptId, "att_guest_1");
+    assert.strictEqual(mockOrderRepo.createdOrders.length, 0);
+    const createdAttempt = attempts[0];
+    assert.strictEqual(createdAttempt.guestPhone, "9000033333");
+    assert.strictEqual(createdAttempt.customerName, "Ananya");
+    assert.strictEqual(createdAttempt.amount, 599);
+
+    const actToken = signGuestActivationToken({
+      userId: "guest_user_1",
+      phone: "9000033333",
+      orderId: "GGN999",
+    });
+    const decoded = verifyGuestActivationToken(actToken);
+    assert.ok(decoded);
+    assert.strictEqual(decoded!.userId, "guest_user_1");
+    assert.strictEqual(verifyGuestActivationToken(actToken + "tamper"), null);
+  });
+
+  await test("TICKER-01: Promotional ticker contains the 3 exact required offer messages", () => {
+    const texts = PROMOTIONAL_ANNOUNCEMENTS.map((a) => a.text);
+    assert.deepStrictEqual(texts, [
+      "FREE DELIVERY on orders above ₹399.",
+      "Get ONE FREE PLANT on orders above ₹999.",
+      "GET 15% OFF on orders above ₹1,500.",
+    ]);
+  });
+
+  // ── TEST CATEGORY 11: PLACEHOLDERS, PREPAID PAYMENT ATTEMPTS & PROMOTIONS ──
+  console.log("\n11. Placeholders, Prepaid PaymentAttempt Lifecycle & Promotional Offers Tests");
+
+  await test("PLACEHOLDER-01: Personal name and phone placeholders are removed from cart and register forms", () => {
+    const cartSrc = fs.readFileSync(path.join(process.cwd(), "src/app/cart/page.tsx"), "utf8");
+    const registerSrc = fs.readFileSync(path.join(process.cwd(), "src/app/register/page.tsx"), "utf8");
+
+    assert.ok(!cartSrc.includes("Subhrojit Das"), "Cart must not contain personal name placeholder");
+    assert.ok(!cartSrc.includes("9876543210"), "Cart must not contain sample phone placeholder");
+    assert.ok(!cartSrc.includes("9999999999"), "Cart must not hardcode fallback contact phone");
+    assert.ok(!registerSrc.includes("Subhrojit Das"), "Register must not contain personal name placeholder");
+    assert.ok(!registerSrc.includes("9876543210"), "Register must not contain sample phone placeholder");
+  });
+
+  await test("LIFE-01: Initiated prepaid checkout creates a PaymentAttempt only — zero confirmed Orders", async () => {
+    const mockProductRepo = new MockProductRepository([
+      { id: "p_life", name: "Fiddle Leaf", price: 600, stock: 5, shippingCharge: 50 },
+    ]);
+    const mockOrderRepo = new MockOrderRepository();
+    const createdAttempts: any[] = [];
+    const mockAttemptRepo = {
+      async create(data: any) {
+        createdAttempts.push(data);
+        return { id: "att_test_1", razorpayOrderId: data.razorpayOrderId };
+      },
+    };
+    const service = new CheckoutService(mockProductRepo, mockOrderRepo, mockAttemptRepo);
+
+    const res = await service.processCheckout(
+      "user_life",
+      [{ id: "p_life", quantity: 1 }],
+      "Customer\nPh: 9000011111\nKolkata - 700001",
+      "prepaid"
+    );
+
+    assert.strictEqual(mockOrderRepo.createdOrders.length, 0, "Prepaid initiation MUST NOT create a confirmed Order");
+    assert.strictEqual(createdAttempts.length, 1, "Prepaid initiation MUST create a PaymentAttempt");
+    assert.strictEqual(createdAttempts[0].status, "CREATED");
+    assert.strictEqual(createdAttempts[0].shippingDiscount, 50, "Orders >= 399 get free delivery");
+    assert.strictEqual(createdAttempts[0].amount, 600, "Net total reflects free delivery");
+    assert.strictEqual(res.attemptId, "att_test_1");
+  });
+
+  await test("PROMO-01: Exact threshold boundaries (398, 399, 998, 999, 1499, 1500)", () => {
+    const p398 = calculateCartPricing({ merchandiseSubtotal: 398, rawShipping: 50, paymentMethod: "prepaid" });
+    assert.strictEqual(p398.freeDeliveryEligible, false);
+    assert.strictEqual(p398.freePlantEligible, false);
+    assert.strictEqual(p398.autoDiscountEligible, false);
+    assert.strictEqual(p398.finalTotal, 448);
+
+    const p399 = calculateCartPricing({ merchandiseSubtotal: 399, rawShipping: 50, paymentMethod: "prepaid" });
+    assert.strictEqual(p399.freeDeliveryEligible, true);
+    assert.strictEqual(p399.shippingDiscount, 50);
+    assert.strictEqual(p399.freePlantEligible, false);
+    assert.strictEqual(p399.autoDiscountEligible, false);
+    assert.strictEqual(p399.finalTotal, 399);
+
+    const p998 = calculateCartPricing({ merchandiseSubtotal: 998, rawShipping: 50, paymentMethod: "prepaid" });
+    assert.strictEqual(p998.freeDeliveryEligible, true);
+    assert.strictEqual(p998.freePlantEligible, false);
+    assert.strictEqual(p998.autoDiscountEligible, false);
+
+    const p999 = calculateCartPricing({ merchandiseSubtotal: 999, rawShipping: 50, paymentMethod: "prepaid" });
+    assert.strictEqual(p999.freeDeliveryEligible, true);
+    assert.strictEqual(p999.freePlantEligible, true);
+    assert.strictEqual(p999.autoDiscountEligible, false);
+
+    const p1499 = calculateCartPricing({ merchandiseSubtotal: 1499, rawShipping: 80, paymentMethod: "prepaid" });
+    assert.strictEqual(p1499.freeDeliveryEligible, true);
+    assert.strictEqual(p1499.freePlantEligible, true);
+    assert.strictEqual(p1499.autoDiscountEligible, false);
+    assert.strictEqual(p1499.finalTotal, 1499);
+
+    const p1500 = calculateCartPricing({ merchandiseSubtotal: 1500, rawShipping: 80, paymentMethod: "prepaid" });
+    assert.strictEqual(p1500.freeDeliveryEligible, true);
+    assert.strictEqual(p1500.freePlantEligible, true);
+    assert.strictEqual(p1500.autoDiscountEligible, true);
+    assert.strictEqual(p1500.promoDiscount, 225);
+    assert.strictEqual(p1500.finalTotal, 1275);
+  });
+
+  await test("PROMO-02: Coupon compatibility picks better discount only and blocks unintended stacking", () => {
+    // At ₹1,500: Auto 15% (₹225) beats GOGREEN10 (₹150) — no stacking!
+    const g10 = calculateCartPricing({
+      merchandiseSubtotal: 1500,
+      rawShipping: 60,
+      paymentMethod: "prepaid",
+      couponCode: "GOGREEN10",
+    });
+    assert.strictEqual(g10.promoDiscount, 225);
+    assert.strictEqual(g10.couponDiscount, 0);
+    assert.strictEqual(g10.appliedCouponCode, null);
+    assert.ok(g10.couponSupersededMessage);
+
+    // At ₹1,500: Auto 15% (₹225) beats WELCOME100 (₹100)
+    const w100High = calculateCartPricing({
+      merchandiseSubtotal: 1500,
+      rawShipping: 0,
+      paymentMethod: "prepaid",
+      couponCode: "WELCOME100",
+    });
+    assert.strictEqual(w100High.promoDiscount, 225);
+    assert.strictEqual(w100High.couponDiscount, 0);
+
+    // At ₹500: WELCOME100 applies cleanly (below auto 15% threshold)
+    const w100Mid = calculateCartPricing({
+      merchandiseSubtotal: 500,
+      rawShipping: 40,
+      paymentMethod: "cod",
+      couponCode: "WELCOME100",
+    });
+    assert.strictEqual(w100Mid.couponDiscount, 100);
+    assert.strictEqual(w100Mid.appliedCouponCode, "WELCOME100");
+    assert.strictEqual(w100Mid.shippingDiscount, 40);
+    assert.strictEqual(w100Mid.codFee, 49);
+    assert.strictEqual(w100Mid.finalTotal, 449); // 500 - 100 + 0 + 49
+  });
+
+  await test("PROMO-03: Free promotional plant awards 1 at ₹0 when configured/in stock and skips gracefully if OOS", async () => {
+    const prevEnv = process.env.FREE_PLANT_PRODUCT_ID;
+    try {
+      process.env.FREE_PLANT_PRODUCT_ID = "gift_plant_1";
+
+      const mockProductRepo = new MockProductRepository([
+        { id: "main_p", name: "Big Palm", price: 1100, stock: 5, shippingCharge: 60 },
+        { id: "gift_plant_1", name: "Baby Jade", price: 75, stock: 2, shippingCharge: 30 },
+      ]);
+      const createdAttempts: any[] = [];
+      const service = new CheckoutService(mockProductRepo, new MockOrderRepository(), {
+        async create(data: any) {
+          createdAttempts.push(data);
+          return { id: "att_gift_ok", razorpayOrderId: data.razorpayOrderId };
+        },
+      });
+
+      const okRes = await service.processCheckout(
+        "user_gift",
+        [{ id: "main_p", quantity: 1 }],
+        "Addr\nPh: 9000011111\nCity",
+        "prepaid"
+      );
+      assert.ok(okRes.freePlant);
+      assert.strictEqual(okRes.freePlant!.id, "gift_plant_1");
+      const snapshot = JSON.parse(createdAttempts[0].itemsJson);
+      const giftLine = snapshot.find((x: any) => x.isFreeGift);
+      assert.ok(giftLine);
+      assert.strictEqual(giftLine.price, 0);
+      assert.strictEqual(giftLine.quantity, 1);
+
+      // Out-of-stock free plant must skip gracefully without failing or charging
+      const oosRepo = new MockProductRepository([
+        { id: "main_p", name: "Big Palm", price: 1100, stock: 5, shippingCharge: 60 },
+        { id: "gift_plant_1", name: "Baby Jade", price: 75, stock: 0, shippingCharge: 30 },
+      ]);
+      const oosService = new CheckoutService(oosRepo, new MockOrderRepository(), {
+        async create(data: any) {
+          return { id: "att_gift_oos", razorpayOrderId: data.razorpayOrderId };
+        },
+      });
+      const oosRes = await oosService.processCheckout(
+        "user_gift",
+        [{ id: "main_p", quantity: 1 }],
+        "Addr\nPh: 9000011111\nCity",
+        "prepaid"
+      );
+      assert.strictEqual(oosRes.freePlant, null);
+      assert.strictEqual(oosRes.totalAmount, 1100);
+    } finally {
+      if (prevEnv === undefined) delete process.env.FREE_PLANT_PRODUCT_ID;
+      else process.env.FREE_PLANT_PRODUCT_ID = prevEnv;
+    }
+  });
+
+  await test("PROMO-04: Invoice excludes free gift items from merchandise subtotal & revenue", () => {
+    const totals = calculateInvoiceTotals({
+      id: "GGN099",
+      totalAmount: 1275,
+      subtotalAmount: 1500,
+      promoDiscount: 225,
+      couponDiscount: 0,
+      shippingAmount: 80,
+      shippingDiscount: 80,
+      codFee: 0,
+      paymentMethod: "PREPAID",
+      paymentStatus: "PAID",
+      status: "PAID",
+      shippingAddress: "Test\nKolkata",
+      createdAt: "2026-12-21T00:00:00Z",
+      items: [
+        { id: "i1", price: 1500, quantity: 1, isFreeGift: false, product: { name: "Fiddle Fig" } },
+        { id: "i2", price: 0, quantity: 1, isFreeGift: true, product: { name: "Free Baby Jade" } },
+      ],
+    });
+    assert.strictEqual(totals.subtotal, 1500);
+    assert.strictEqual(totals.promoDiscount, 225);
+    assert.strictEqual(totals.shippingDiscount, 80);
+    assert.strictEqual(totals.finalAmount, 1275);
+    assert.strictEqual(totals.paymentStatus, "Paid");
   });
 
   console.log("\n==================================================");

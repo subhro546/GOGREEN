@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "../../../../lib/prisma";
 import bcrypt from "bcryptjs";
+import { normalizeIndianPhone } from "../../../../lib/guestAuth";
 
 export async function POST(req: Request) {
   try {
@@ -91,13 +92,51 @@ export async function POST(req: Request) {
     // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
 
+    // Extract 10-digit phone from address if present so guest records can be upgraded seamlessly
+    const phoneMatch = cleanAddress.match(/(?:Ph:\s*)?(\d{10})(?:\D|$)/);
+    const extractedPhone = phoneMatch ? normalizeIndianPhone(phoneMatch[1]) : null;
+
+    if (extractedPhone) {
+      const existingPhoneUser = await prisma.user.findUnique({
+        where: { phone: extractedPhone },
+      });
+
+      if (existingPhoneUser) {
+        if (existingPhoneUser.isGuest) {
+          await prisma.user.update({
+            where: { id: existingPhoneUser.id },
+            data: {
+              name: cleanName,
+              email: normalizedEmail,
+              password: hashedPassword,
+              isGuest: false,
+              addresses: {
+                create: { address: cleanAddress },
+              },
+            },
+          });
+
+          return NextResponse.json(
+            { message: "User registered successfully" },
+            { status: 201 }
+          );
+        }
+        return NextResponse.json(
+          { message: "An account with this phone number already exists. Please log in." },
+          { status: 400 }
+        );
+      }
+    }
+
     // Create user with explicit USER role only
     await prisma.user.create({
       data: {
         name: cleanName,
         email: normalizedEmail,
+        phone: extractedPhone,
         password: hashedPassword,
         role: "USER", // STRICTLY USER ROLE FOR ALL PUBLIC REGISTRATIONS
+        isGuest: false,
         addresses: {
           create: {
             address: cleanAddress,

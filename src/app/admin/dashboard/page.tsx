@@ -1,24 +1,44 @@
 import { prisma } from "../../../lib/prisma";
 import Link from "next/link";
 import { formatDisplayOrderId } from "../../../lib/orderWorkflow";
+import { cleanupExpiredPaymentAttempts } from "../../../services/PaymentConfirmationService";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
 
 export default async function AdminDashboard() {
+  await cleanupExpiredPaymentAttempts().catch(() => {});
+
+  const confirmedOrdersWhere = {
+    OR: [
+      { paymentMethod: "COD" },
+      { paymentMethod: "PREPAID", paymentStatus: { in: ["PAID", "CANCELLED"] } },
+    ],
+  };
+
+  // Revenue only counts active confirmed COD orders and paid prepaid orders (never cancelled, unpaid, or free gifts)
+  const revenueOrdersWhere = {
+    status: { not: "CANCELLED" },
+    OR: [
+      { paymentMethod: "COD" },
+      { paymentMethod: "PREPAID", paymentStatus: "PAID" },
+    ],
+  };
+
   const [totalProducts, totalOrders, totalUsers, revenueRaw] = await Promise.all([
     prisma.product.count(),
-    prisma.order.count(),
-    prisma.user.count(),
+    prisma.order.count({ where: confirmedOrdersWhere }),
+    prisma.user.count({ where: { isGuest: false } }),
     prisma.order.aggregate({
       _sum: { totalAmount: true },
-      where: { status: { not: "CANCELLED" } }
+      where: revenueOrdersWhere,
     }),
   ]);
 
   const recentOrders = await prisma.order.findMany({
+    where: confirmedOrdersWhere,
     take: 5,
     orderBy: { createdAt: "desc" },
-    include: { user: { select: { name: true, email: true } } }
+    include: { user: { select: { name: true, email: true } } },
   });
 
   const totalRevenue = revenueRaw._sum.totalAmount || 0;
@@ -36,7 +56,7 @@ export default async function AdminDashboard() {
           <p className="text-3xl font-bold text-brand-secondary">₹{totalRevenue.toFixed(2)}</p>
         </div>
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-brand/5">
-          <p className="text-sm font-medium text-text-dark/60 mb-1">Orders</p>
+          <p className="text-sm font-medium text-text-dark/60 mb-1">Confirmed Orders</p>
           <p className="text-3xl font-bold text-brand-secondary">{totalOrders}</p>
         </div>
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-brand/5">
@@ -44,7 +64,7 @@ export default async function AdminDashboard() {
           <p className="text-3xl font-bold text-brand-secondary">{totalProducts}</p>
         </div>
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-brand/5">
-          <p className="text-sm font-medium text-text-dark/60 mb-1">Users</p>
+          <p className="text-sm font-medium text-text-dark/60 mb-1">Registered Users</p>
           <p className="text-3xl font-bold text-brand-secondary">{totalUsers}</p>
         </div>
       </div>
@@ -65,7 +85,8 @@ export default async function AdminDashboard() {
               <tr className="bg-brand-hero/50 text-text-dark/60 text-sm">
                 <th className="p-4 font-medium">Order ID</th>
                 <th className="p-4 font-medium">Customer</th>
-                <th className="p-4 font-medium hidden sm:table-cell">Date</th>
+                <th className="p-4 font-medium hidden sm:table-cell">Payment</th>
+                <th className="p-4 font-medium hidden md:table-cell">Date</th>
                 <th className="p-4 font-medium">Status</th>
                 <th className="p-4 font-medium">Total</th>
               </tr>
@@ -73,45 +94,70 @@ export default async function AdminDashboard() {
             <tbody>
               {recentOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-text-dark/50">
+                  <td colSpan={6} className="p-8 text-center text-text-dark/50">
                     No orders yet.
                   </td>
                 </tr>
               ) : (
-                recentOrders.map((order) => (
-                  <tr key={order.id} className="hover:bg-brand-hero/50 transition-colors border-t border-brand/5">
-                    <td className="p-4 font-mono text-sm font-bold">
-                      {formatDisplayOrderId(order.id)}
-                      {order.shippingProvider && order.awbNumber && (
-                        <p className="text-[10px] font-normal text-blue-700 mt-0.5">
-                          {order.shippingProvider} • {order.awbNumber}
+                recentOrders.map((order) => {
+                  const isGuestEmail = order.user.email.endsWith("@guest.gogreen.local");
+                  return (
+                    <tr key={order.id} className="hover:bg-brand-hero/50 transition-colors border-t border-brand/5">
+                      <td className="p-4 font-mono text-sm font-bold">
+                        {formatDisplayOrderId(order.id)}
+                        {order.shippingProvider && order.awbNumber && (
+                          <p className="text-[10px] font-normal text-blue-700 mt-0.5">
+                            {order.shippingProvider} • {order.awbNumber}
+                          </p>
+                        )}
+                      </td>
+                      <td className="p-4">
+                        <p className="font-medium">{order.customerName || order.user.name || "Guest"}</p>
+                        <p className="text-xs text-text-dark/50">
+                          {isGuestEmail ? `Guest • ${order.guestPhone || "Verified Phone"}` : order.user.email}
                         </p>
-                      )}
-                    </td>
-                    <td className="p-4">
-                      <p className="font-medium">{order.user.name || "Guest"}</p>
-                      <p className="text-xs text-text-dark/50">{order.user.email}</p>
-                    </td>
-                    <td className="p-4 text-sm hidden sm:table-cell">
-                      {new Date(order.createdAt).toLocaleDateString()}
-                    </td>
-                    <td className="p-4">
-                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                        order.status === 'DELIVERED' ? 'bg-brand-secondary text-white' :
-                        order.status === 'CANCELLED' ? 'bg-red-100 text-red-700' :
-                        order.status === 'SHIPPED' ? 'bg-blue-100 text-blue-700' :
-                        order.status === 'APPROVED' ? 'bg-indigo-100 text-indigo-700' :
-                        order.status === 'PAID' ? 'bg-emerald-100 text-emerald-700' :
-                        'bg-yellow-100 text-yellow-700'
-                      }`}>
-                        {order.status}
-                      </span>
-                    </td>
-                    <td className="p-4 font-bold">
-                      ₹{order.totalAmount.toFixed(2)}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="p-4 hidden sm:table-cell">
+                        <div className="flex flex-col gap-1 items-start">
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
+                            order.paymentMethod === "COD"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-blue-100 text-blue-800"
+                          }`}>
+                            {order.paymentMethod}
+                          </span>
+                          <span className={`text-[10px] font-bold ${
+                            order.paymentStatus === "PAID"
+                              ? "text-emerald-700"
+                              : order.paymentStatus === "CANCELLED"
+                              ? "text-red-600"
+                              : "text-amber-700"
+                          }`}>
+                            {order.paymentStatus}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="p-4 text-sm hidden md:table-cell">
+                        {new Date(order.createdAt).toLocaleDateString()}
+                      </td>
+                      <td className="p-4">
+                        <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                          order.status === "DELIVERED" ? "bg-brand-secondary text-white" :
+                          order.status === "CANCELLED" ? "bg-red-100 text-red-700" :
+                          order.status === "SHIPPED" ? "bg-blue-100 text-blue-700" :
+                          order.status === "APPROVED" ? "bg-indigo-100 text-indigo-700" :
+                          order.status === "PAID" ? "bg-emerald-100 text-emerald-700" :
+                          "bg-yellow-100 text-yellow-700"
+                        }`}>
+                          {order.status}
+                        </span>
+                      </td>
+                      <td className="p-4 font-bold">
+                        ₹{order.totalAmount.toFixed(2)}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
