@@ -707,9 +707,9 @@ export default function CartPage() {
                         {!session && field("email", "Email Address (optional)", "", false, "email", false)}
                         {field("line1", "Address Line 1", "House / Flat / Building no.", true, "text", false)}
                         {field("line2", "Address Line 2", "Street, Area, Landmark (optional)", false, "text", false)}
-                        {field("city", "City", "Kolkata", true, "text", true)}
-                        {field("state", "State", "West Bengal", true, "text", true)}
-                        {field("pincode", "Pincode", "700066", true, "text", true)}
+                        {field("city", "City","",true, "text", true)}
+                        {field("state", "State", "", true, "text", true)}
+                        {field("pincode", "Pincode", "", true, "text", true)}
                       </div>
                     )}
                   </div>

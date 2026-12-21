@@ -947,10 +947,9 @@ export async function notifyOrderStatusUpdate(
       items,
     };
 
-    const totalFormatted = enrichedOrder.totalAmount.toFixed(2);
     const emailContent = generateOrderStatusUpdateEmail(enrichedOrder, oldStatus, newStatus);
 
-    // 1. Send Status Update Email to Customer
+    // Send Status Update Email to Customer only (admin is notified only for new orders)
     if (customerEmail) {
       if (customerEmail.toLowerCase().endsWith("@guest.gogreen.local")) {
         // Guest order without an email address: skip customer email silently
@@ -961,21 +960,6 @@ export async function notifyOrderStatusUpdate(
       }
     } else {
       console.warn(`[NOTIFICATIONS] No customer email available for status update on Order #${orderIdShort}`);
-    }
-
-    // 2. Send Notification Email to Admin
-    const targetAdminEmail = getAdminEmail();
-    if (targetAdminEmail) {
-      const adminSubject = `🔔 Order #${orderIdShort} Status Updated: ${oldStatus} ➔ ${newStatus}`;
-      const adminText = `
-Order Status Update:
-Order ID: #${orderIdShort}
-Customer: ${customerName} (${customerEmail || "No email"})
-Status: ${oldStatus} ➔ ${newStatus}
-Total: ₹${totalFormatted}
-      `.trim();
-
-      await sendEmail(targetAdminEmail, adminSubject, adminText, emailContent.html);
     }
   } catch (err) {
     console.error("[NOTIFICATIONS] Error in notifyOrderStatusUpdate:", err instanceof Error ? err.message : err);

@@ -662,6 +662,35 @@ async function runTests() {
     await notifyOrderStatusUpdate(mockOrder, "PAID", "SHIPPED");
   });
 
+  await test("NOTIF-11: Status updates email the customer only; admin is emailed only for new orders", async () => {
+    resetNotificationDeduplicationForTests();
+    const recipients: string[] = [];
+    setCustomEmailSenderForTesting(async (to) => {
+      recipients.push(to);
+      return true;
+    });
+    try {
+      const adminAddr = getAdminEmail().toLowerCase();
+      const mockOrder = {
+        id: "ord_admin_scope_555",
+        totalAmount: 750,
+        shippingAddress: "Test Address",
+        user: { name: "Customer", email: "customer.real@example.com" },
+        items: [],
+      };
+
+      await notifyOrderStatusUpdate(mockOrder, "PENDING", "APPROVED");
+      assert.deepStrictEqual(recipients, ["customer.real@example.com"], "Status update must email the customer only");
+      assert.strictEqual(recipients.some((r) => r.toLowerCase() === adminAddr), false, "Admin must not receive status-change emails");
+
+      recipients.length = 0;
+      await notifyOrderPlacement({ ...mockOrder, id: "ord_admin_scope_556" });
+      assert.strictEqual(recipients.some((r) => r.toLowerCase() === adminAddr), true, "Admin must receive new-order email");
+    } finally {
+      setCustomEmailSenderForTesting(async () => true);
+    }
+  });
+
   await test("NOTIF-05: Missing email or invalid order gracefully handled without exceptions", async () => {
     resetNotificationDeduplicationForTests();
 
