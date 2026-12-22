@@ -80,6 +80,7 @@ export default function CartPage() {
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const isSubmittingOrderRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
+  const checkoutPanelRef = useRef<HTMLDivElement | null>(null);
 
   const nonCodItems = items.filter((item) => item.sellWithCod === false);
   const hasNonCodItems = nonCodItems.length > 0;
@@ -178,6 +179,22 @@ export default function CartPage() {
         }
       })
       .catch(() => {});
+
+    // If arriving via "Buy Now", smoothly focus the checkout summary / delivery form
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("buyNow") === "1") {
+        setTimeout(() => {
+          checkoutPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+          const firstEmptyInput = checkoutPanelRef.current?.querySelector<HTMLInputElement>(
+            'input[required]:not([type="radio"])'
+          );
+          if (firstEmptyInput && !firstEmptyInput.value) {
+            firstEmptyInput.focus({ preventScroll: true });
+          }
+        }, 180);
+      }
+    }
   }, []);
 
   // Reset checkout idempotency key when cart items, payment method, or coupon change
@@ -613,7 +630,7 @@ export default function CartPage() {
               </div>
 
               {/* ── Order Summary Panel ── */}
-              <div className="lg:col-span-1">
+              <div className="lg:col-span-1" ref={checkoutPanelRef}>
                 <div className="bg-white p-6 rounded-3xl shadow-xl border border-brand/5 sticky top-28 space-y-6">
                   <h3 className="text-xl font-bold text-brand-secondary">Order Summary</h3>
 

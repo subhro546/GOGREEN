@@ -2,6 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCart } from '../src/context/CartContext';
 import { useWishlist } from '../src/context/WishlistContext';
 
@@ -26,7 +27,8 @@ interface ProductCardProps {
 const ProductCard = ({ 
   id, name, price, category, description, isNew, images, sku, weight, potIncluded, mrp, shippingCharge, sellWithCod, isSlider = false, priority = false
 }: ProductCardProps) => {
-  const { addItem } = useCart();
+  const router = useRouter();
+  const { addItem, prepareBuyNow } = useCart();
   const { isInWishlist, toggleWishlist } = useWishlist();
   const isWishlisted = isInWishlist(id);
 
@@ -45,6 +47,22 @@ const ProductCard = ({
     e.preventDefault();
     e.stopPropagation();
     addItem({ id, name, price, category, quantity: 1, image: imageUrl, shippingCharge, sellWithCod: sellWithCod ?? true });
+  };
+
+  const handleBuyNow = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    prepareBuyNow({
+      id,
+      name,
+      price,
+      category,
+      quantity: 1,
+      image: imageUrl,
+      shippingCharge,
+      sellWithCod: sellWithCod ?? true,
+    });
+    router.push('/cart?buyNow=1', { scroll: true });
   };
 
   const handleWishlistToggle = (e: React.MouseEvent) => {
@@ -147,13 +165,24 @@ const ProductCard = ({
               )}
             </div>
 
-            <button
-              onClick={handleAddToCart}
-              aria-label={`Add ${name} to cart`}
-              className="mt-2 w-full bg-yellow-400 text-yellow-900 text-xs font-bold py-2 rounded-xl hover:bg-yellow-300 active:scale-95 transition-all shadow-sm"
-            >
-              Add to Cart
-            </button>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={handleAddToCart}
+                aria-label={`Add ${name} to cart`}
+                className="w-full bg-yellow-400 text-yellow-950 text-[11px] font-bold py-2 px-2 rounded-xl hover:bg-yellow-300 active:scale-95 transition-all shadow-sm whitespace-nowrap"
+              >
+                Add to Cart
+              </button>
+              <button
+                type="button"
+                onClick={handleBuyNow}
+                aria-label={`Buy ${name} now`}
+                className="w-full bg-brand-secondary text-white text-[11px] font-bold py-2 px-2 rounded-xl hover:bg-brand-topbar active:scale-95 transition-all shadow-sm whitespace-nowrap"
+              >
+                Buy Now
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -209,13 +238,24 @@ const ProductCard = ({
                 )}
               </div>
 
-              <button
-                onClick={handleAddToCart}
-                aria-label={`Add ${name} to cart`}
-                className="w-full bg-yellow-400 text-yellow-950 py-1.5 rounded-lg text-[10px] font-bold hover:bg-yellow-300 transition-colors shadow-sm flex items-center justify-center gap-1 active:scale-95"
-              >
-                Add to Cart
-              </button>
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={handleAddToCart}
+                  aria-label={`Add ${name} to cart`}
+                  className="w-full bg-yellow-400 text-yellow-950 py-1.5 px-1 rounded-lg text-[9.5px] font-bold tracking-tight hover:bg-yellow-300 transition-colors shadow-sm flex items-center justify-center active:scale-95 whitespace-nowrap"
+                >
+                  Add Cart
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBuyNow}
+                  aria-label={`Buy ${name} now`}
+                  className="w-full bg-brand-secondary text-white py-1.5 px-1 rounded-lg text-[9.5px] font-bold tracking-tight hover:bg-brand-topbar transition-colors shadow-sm flex items-center justify-center active:scale-95 whitespace-nowrap"
+                >
+                  Buy Now
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -268,14 +308,25 @@ const ProductCard = ({
             className="object-cover transform group-hover/card:scale-110 transition-transform duration-500"
           />
 
-          <div className="absolute bottom-0 left-0 right-0 p-4 translate-y-full group-hover/card:translate-y-0 transition-transform duration-300">
-            <button
-              onClick={handleAddToCart}
-              aria-label={`Add ${name} to cart`}
-              className="w-full bg-yellow-400 text-yellow-900 py-3 rounded-xl font-bold hover:bg-yellow-300 transition-colors shadow-lg"
-            >
-              Add to Cart
-            </button>
+          <div className="absolute bottom-0 left-0 right-0 p-3.5 translate-y-full group-hover/card:translate-y-0 transition-transform duration-300">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleAddToCart}
+                aria-label={`Add ${name} to cart`}
+                className="w-full bg-yellow-400 text-yellow-950 py-2.5 px-2 rounded-xl text-xs lg:text-sm font-bold hover:bg-yellow-300 transition-colors shadow-lg whitespace-nowrap"
+              >
+                Add to Cart
+              </button>
+              <button
+                type="button"
+                onClick={handleBuyNow}
+                aria-label={`Buy ${name} now`}
+                className="w-full bg-brand-secondary text-white py-2.5 px-2 rounded-xl text-xs lg:text-sm font-bold hover:bg-brand-topbar transition-colors shadow-lg whitespace-nowrap"
+              >
+                Buy Now
+              </button>
+            </div>
           </div>
         </div>
 

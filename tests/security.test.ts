@@ -54,6 +54,11 @@ import { PROMOTIONAL_ANNOUNCEMENTS } from "../src/lib/announcements";
 import { calculateCartPricing } from "../src/lib/promotions";
 import cloudinaryLoader from "../src/lib/cloudinaryLoader";
 import robotsConfig from "../src/app/robots";
+import {
+  PurchaseOrderCandidate,
+  ReviewEligibilityStore,
+  verifyReviewPurchaseEligibility,
+} from "../src/services/VerifiedReviewService";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -1633,6 +1638,248 @@ async function runTests() {
         webhookSrc.includes("error_source") &&
         webhookSrc.includes("error_step"),
       "Razorpay webhook must extract error_reason, error_source, and error_step"
+    );
+  });
+
+  console.log("\n14. Buy Now & Verified-Purchase-Only Reviews Tests");
+
+  await test("BUYNOW-01: ProductCard and AddToCartButton render accessible Buy Now buttons preserving cart & TBT", () => {
+    const cardSrc = fs.readFileSync(path.join(process.cwd(), "components/Productcard.tsx"), "utf8");
+    const pdpBtnSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/AddToCartButton.tsx"),
+      "utf8"
+    );
+    const cartCtxSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/context/CartContext.tsx"),
+      "utf8"
+    );
+    const layoutSrc = fs.readFileSync(path.join(process.cwd(), "src/app/layout.tsx"), "utf8");
+
+    assert.ok(cardSrc.includes("Buy Now"), "Productcard.tsx must display Buy Now button");
+    assert.ok(
+      cardSrc.includes("Buy ${name} now"),
+      "Productcard.tsx Buy Now button must include accessible aria-label"
+    );
+    assert.ok(pdpBtnSrc.includes("Buy Now"), "AddToCartButton.tsx must display Buy Now button");
+    assert.ok(
+      pdpBtnSrc.includes("Buy ${product.name} now"),
+      "AddToCartButton.tsx Buy Now button must include accessible aria-label"
+    );
+    assert.ok(
+      cartCtxSrc.includes("prepareBuyNow") && cartCtxSrc.includes("[...prevItems, item]"),
+      "prepareBuyNow must preserve existing cart items"
+    );
+    assert.ok(
+      !layoutSrc.includes("checkout.razorpay.com"),
+      "Razorpay SDK must remain scoped to /cart and never global"
+    );
+  });
+
+  await test("REV-01: Logged-in buyer with confirmed order is eligible; non-buyer is rejected with 403", async () => {
+    const confirmedPaidOrder: PurchaseOrderCandidate = {
+      id: "GGN501",
+      userId: "buyer_1",
+      status: "PAID",
+      paymentMethod: "PREPAID",
+      paymentStatus: "PAID",
+      razorpayOrderId: "order_rzp_501",
+      guestPhone: null,
+      customerName: "Aarav Roy",
+      shippingAddress: "Kolkata 700001",
+      user: { id: "buyer_1", name: "Aarav Roy", email: "aarav@example.com", phone: "9876501234" },
+      items: [{ productId: "plant_101" }],
+    };
+
+    const mockStore: ReviewEligibilityStore = {
+      async findUserById(uid) {
+        if (uid === "buyer_1") {
+          return { id: "buyer_1", name: "Aarav Roy", email: "aarav@example.com", phone: "9876501234" };
+        }
+        return { id: uid, name: "Visitor", email: "visitor@example.com", phone: null };
+      },
+      async findOrderByDisplayOrDbId() {
+        return null;
+      },
+      async findOrdersForProductByUser({ productId, userId }) {
+        if (userId === "buyer_1" && productId === "plant_101") {
+          return [confirmedPaidOrder];
+        }
+        return [];
+      },
+      async findExistingReview() {
+        return null;
+      },
+    };
+
+    const allowed = await verifyReviewPurchaseEligibility(
+      { productId: "plant_101", sessionUserId: "buyer_1" },
+      mockStore
+    );
+    assert.strictEqual(allowed.eligible, true);
+    if (allowed.eligible) {
+      assert.strictEqual(allowed.orderId, "GGN501");
+      assert.strictEqual(allowed.reviewerName, "Aarav Roy");
+    }
+
+    const denied = await verifyReviewPurchaseEligibility(
+      { productId: "plant_101", sessionUserId: "non_buyer_99" },
+      mockStore
+    );
+    assert.strictEqual(denied.eligible, false);
+    if (!denied.eligible) {
+      assert.strictEqual(denied.statusCode, 403);
+    }
+  });
+
+  await test("REV-02: Guest buyer Order ID + Phone verifies confirmed orders and rejects cancelled, unpaid, or mismatched orders", async () => {
+    const orders: Record<string, PurchaseOrderCandidate> = {
+      GGN601: {
+        id: "GGN601",
+        userId: "guest_u1",
+        status: "PENDING",
+        paymentMethod: "COD",
+        paymentStatus: "UNPAID",
+        razorpayOrderId: "cod_601",
+        guestPhone: "9123456789",
+        customerName: "Priya Sen",
+        shippingAddress: "Priya Sen\nPh: 9123456789\nKolkata - 700066",
+        items: [{ productId: "plant_202" }],
+      },
+      GGN602: {
+        id: "GGN602",
+        userId: "guest_u2",
+        status: "CANCELLED",
+        paymentMethod: "COD",
+        paymentStatus: "CANCELLED",
+        razorpayOrderId: "cod_602",
+        guestPhone: "9123456789",
+        customerName: "Priya Sen",
+        shippingAddress: "Kolkata - 700066",
+        items: [{ productId: "plant_202" }],
+      },
+      GGN603: {
+        id: "GGN603",
+        userId: "guest_u3",
+        status: "PENDING",
+        paymentMethod: "PREPAID",
+        paymentStatus: "PENDING",
+        razorpayOrderId: "order_unpaid_603",
+        guestPhone: "9123456789",
+        customerName: "Priya Sen",
+        shippingAddress: "Kolkata - 700066",
+        items: [{ productId: "plant_202" }],
+      },
+    };
+
+    const mockStore: ReviewEligibilityStore = {
+      async findUserById() {
+        return null;
+      },
+      async findOrderByDisplayOrDbId(orderId) {
+        return orders[orderId.toUpperCase()] || null;
+      },
+      async findOrdersForProductByUser() {
+        return [];
+      },
+      async findExistingReview() {
+        return null;
+      },
+    };
+
+    // Valid guest COD purchase (#ggn601 + +91 9123456789)
+    const okGuest = await verifyReviewPurchaseEligibility(
+      { productId: "plant_202", orderIdInput: "#ggn601", phoneInput: "+91 9123456789" },
+      mockStore
+    );
+    assert.strictEqual(okGuest.eligible, true);
+    if (okGuest.eligible) {
+      assert.strictEqual(okGuest.orderId, "GGN601");
+      assert.strictEqual(okGuest.reviewerName, "Priya Sen");
+    }
+
+    // Wrong phone number
+    const wrongPhone = await verifyReviewPurchaseEligibility(
+      { productId: "plant_202", orderIdInput: "GGN601", phoneInput: "9000000000" },
+      mockStore
+    );
+    assert.strictEqual(wrongPhone.eligible, false);
+    if (!wrongPhone.eligible) assert.strictEqual(wrongPhone.statusCode, 403);
+
+    // Different product not in order
+    const wrongProduct = await verifyReviewPurchaseEligibility(
+      { productId: "plant_other", orderIdInput: "GGN601", phoneInput: "9123456789" },
+      mockStore
+    );
+    assert.strictEqual(wrongProduct.eligible, false);
+    if (!wrongProduct.eligible) assert.strictEqual(wrongProduct.statusCode, 403);
+
+    // Cancelled order rejected
+    const cancelledRes = await verifyReviewPurchaseEligibility(
+      { productId: "plant_202", orderIdInput: "GGN602", phoneInput: "9123456789" },
+      mockStore
+    );
+    assert.strictEqual(cancelledRes.eligible, false);
+    if (!cancelledRes.eligible) assert.strictEqual(cancelledRes.statusCode, 403);
+
+    // Unpaid prepaid order rejected
+    const unpaidPrepaidRes = await verifyReviewPurchaseEligibility(
+      { productId: "plant_202", orderIdInput: "GGN603", phoneInput: "9123456789" },
+      mockStore
+    );
+    assert.strictEqual(unpaidPrepaidRes.eligible, false);
+    if (!unpaidPrepaidRes.eligible) assert.strictEqual(unpaidPrepaidRes.statusCode, 403);
+  });
+
+  await test("REV-03: Duplicate reviews for the same order/customer are blocked (409) & UI shows Verified Purchase badge", async () => {
+    const order: PurchaseOrderCandidate = {
+      id: "GGN701",
+      userId: "guest_dup_1",
+      status: "DELIVERED",
+      paymentMethod: "PREPAID",
+      paymentStatus: "PAID",
+      razorpayOrderId: "order_701",
+      guestPhone: "9988776655",
+      customerName: "Rohan Das",
+      shippingAddress: "Kolkata 700001",
+      items: [{ productId: "plant_701" }],
+    };
+
+    const dupStore: ReviewEligibilityStore = {
+      async findUserById() {
+        return null;
+      },
+      async findOrderByDisplayOrDbId() {
+        return order;
+      },
+      async findOrdersForProductByUser() {
+        return [order];
+      },
+      async findExistingReview() {
+        return { id: "rev_existing_1", userId: "guest_dup_1", orderId: "GGN701" };
+      },
+    };
+
+    const dupRes = await verifyReviewPurchaseEligibility(
+      { productId: "plant_701", orderIdInput: "GGN701", phoneInput: "9988776655" },
+      dupStore
+    );
+    assert.strictEqual(dupRes.eligible, false);
+    assert.strictEqual(dupRes.alreadyReviewed, true);
+    if (!dupRes.eligible) {
+      assert.strictEqual(dupRes.statusCode, 409);
+    }
+
+    const reviewsUiSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/ProductReviews.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      reviewsUiSrc.includes("Only verified buyers can write a review."),
+      "ProductReviews must display verified-buyer notice"
+    );
+    assert.ok(
+      reviewsUiSrc.includes("Verified Purchase"),
+      "ProductReviews must display Verified Purchase badge"
     );
   });
 

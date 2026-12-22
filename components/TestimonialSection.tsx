@@ -77,9 +77,18 @@ export default async function TestimonialSection() {
                 
                 <div className="mt-auto border-t border-gray-50 pt-6">
                   <div className="flex items-center gap-4">
-                    <FaUserCircle className="w-12 h-12 text-gray-200" />
+                    <FaUserCircle className="w-12 h-12 text-gray-200 shrink-0" />
                     <div>
-                      <h4 className="font-bold text-brand-dark text-sm">{review.user?.name || 'Happy Customer'}</h4>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-bold text-brand-dark text-sm">
+                          {review.reviewerName || review.user?.name || 'Happy Customer'}
+                        </h4>
+                        {review.verifiedPurchase !== false && (
+                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                            ✓ Verified Purchase
+                          </span>
+                        )}
+                      </div>
                       <Link 
                         href={`/product/${review.product.id}`}
                         className="text-xs font-semibold text-brand-secondary/70 hover:text-brand-secondary transition-colors line-clamp-1"

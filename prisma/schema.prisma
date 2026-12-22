@@ -176,15 +176,21 @@ model Category {
 }
 
 model Review {
-  id        String   @id @default(cuid())
-  rating    Int      // 1 to 5
-  comment   String
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  productId String
-  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id               String   @id @default(cuid())
+  rating           Int      // 1 to 5
+  comment          String
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId        String
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderId          String?
+  reviewerName     String?
+  verifiedPurchase Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([productId, userId])
+  @@index([productId, orderId])
 }
 
 model Banner {

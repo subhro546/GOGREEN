@@ -17,6 +17,7 @@ export interface CartItem {
 interface CartContextType {
   items: CartItem[];
   addItem: (item: CartItem) => void;
+  prepareBuyNow: (item: CartItem) => void;
   removeItem: (id: string) => void;
   updateQuantity: (id: string, quantity: number) => void;
   clearCart: () => void;
@@ -69,6 +70,31 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  /**
+   * Preserves all existing cart items while ensuring the Buy Now product
+   * is in the cart with the selected quantity and ready for immediate checkout.
+   */
+  const prepareBuyNow = useCallback((item: CartItem) => {
+    trackAddToCart({
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      price: item.price,
+      quantity: item.quantity,
+    });
+    setItems((prevItems) => {
+      const existingItem = prevItems.find((i) => i.id === item.id);
+      if (existingItem) {
+        const targetQty = Math.max(existingItem.quantity, item.quantity);
+        if (targetQty === existingItem.quantity) return prevItems;
+        return prevItems.map((i) =>
+          i.id === item.id ? { ...i, quantity: targetQty } : i
+        );
+      }
+      return [...prevItems, item];
+    });
+  }, []);
+
   const removeItem = useCallback((id: string) => {
     setItems((prevItems) => prevItems.filter((i) => i.id !== id));
   }, []);
@@ -95,6 +121,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       value={{
         items,
         addItem,
+        prepareBuyNow,
         removeItem,
         updateQuantity,
         clearCart,
