@@ -47,14 +47,14 @@ export default function BackgroundGrainient() {
         softness={0.9}
         flow={0.5}
         scale={1.4}
-        speed={0.12}
+        speed={0}
         silk={0.2}
         grainAmount={0.04}
         grainSize={1.5}
         grainAnimated={false}
         interactive={false}
         clickSwirl={false}
-        intro={true}
+        intro={false}
         className="w-full h-full"
       />
     </div>

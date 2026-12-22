@@ -6,7 +6,11 @@ import { prisma } from "../../../lib/prisma";
 import { PrismaProductRepository } from "../../../repositories/PrismaProductRepository";
 import { PrismaOrderRepository } from "../../../repositories/PrismaOrderRepository";
 import { CheckoutService, GuestCheckoutContext } from "../../../services/CheckoutService";
-import { normalizeIndianPhone, signGuestCheckoutToken } from "../../../lib/guestAuth";
+import {
+  normalizeIndianPhone,
+  signGuestCheckoutToken,
+  signOrderViewToken,
+} from "../../../lib/guestAuth";
 import { resolveOrCreateGuestCustomer } from "../../../services/GuestCustomerService";
 
 // Short-lived idempotency store to prevent duplicate orders from repeated checkout clicks
@@ -162,9 +166,24 @@ export async function POST(req: Request) {
         : undefined
     );
 
-    const responsePayload = issuedGuestToken
-      ? { ...result, guestToken: issuedGuestToken }
-      : result;
+    const resultRecord = result as {
+      id?: string;
+      orderDbId?: string;
+      attemptId?: string;
+    };
+
+    const viewToken = signOrderViewToken({
+      userId: targetUserId,
+      orderId: resultRecord.orderDbId,
+      attemptId: resultRecord.attemptId,
+      razorpayOrderId: resultRecord.id,
+    });
+
+    const responsePayload = {
+      ...result,
+      viewToken,
+      ...(issuedGuestToken ? { guestToken: issuedGuestToken } : {}),
+    };
 
     if (activeIdempotencyKey) {
       checkoutIdempotencyMap.set(activeIdempotencyKey, {

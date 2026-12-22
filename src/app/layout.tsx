@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import { Inter, Playfair_Display, Geist, Carrois_Gothic_SC } from "next/font/google";
+import Script from "next/script";
 import { Suspense } from "react";
 import "./globals.css";
 import { Providers } from "../../components/Providers";
 import AnnouncementTicker from "../../components/AnnouncementTicker";
 import TopBar from "../../components/TopBar";
-import WhatsAppWidget from "../../components/WhatsAppWidget";
 import NavigationProgress from "../../components/NavigationProgress";
-import BackgroundGrainient from "../../components/BackgroundGrainient";
+import DeferredGlobalWidgets from "../../components/DeferredGlobalWidgets";
 import { MetaPixelRouteTracker } from "../../components/MetaPixelTracker";
 import { META_PIXEL_ID } from "../lib/metaPixel";
 import { cn } from "@/lib/utils";
@@ -35,8 +35,6 @@ export const metadata: Metadata = {
   description: "Shop beautiful, premium plants and gardening accessories at GOGREEN Nursery. Elevate your space with nature.",
   icons: {
     icon: [
-      { url: "/favicon.ico", sizes: "any" },
-      { url: "/icon.png", type: "image/png", sizes: "32x32" },
       { url: "/icon-192.png", type: "image/png", sizes: "192x192" },
       { url: "/icon-512.png", type: "image/png", sizes: "512x512" },
     ],
@@ -53,11 +51,12 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={cn("font-sans", geist.variable)}>
-      <head>
-        {/* Meta Pixel Code */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `!function(f,b,e,v,n,t,s)
+      <body
+        className={`${inter.variable} ${playfair.variable} ${carroisGothic.variable} antialiased min-h-screen flex flex-col relative`}
+      >
+        {/* Meta Pixel Code — deferred until browser idle to protect TBT */}
+        <Script id="meta-pixel" strategy="lazyOnload">
+          {`!function(f,b,e,v,n,t,s)
 {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
 n.callMethod.apply(n,arguments):n.queue.push(arguments)};
 if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
@@ -66,14 +65,8 @@ t.src=v;s=b.getElementsByTagName(e)[0];
 s.parentNode.insertBefore(t,s)}(window, document,'script',
 'https://connect.facebook.net/en_US/fbevents.js');
 fbq('init', '${META_PIXEL_ID}');
-fbq('track', 'PageView');`,
-          }}
-        />
-        {/* End Meta Pixel Code */}
-      </head>
-      <body
-        className={`${inter.variable} ${playfair.variable} ${carroisGothic.variable} antialiased min-h-screen flex flex-col relative`}
-      >
+fbq('track', 'PageView');`}
+        </Script>
         <noscript
           suppressHydrationWarning
           dangerouslySetInnerHTML={{
@@ -81,8 +74,7 @@ fbq('track', 'PageView');`,
           }}
         />
         <Providers>
-          {/* Animated Grainient Background (Light green-to-white / Dark green-to-black) */}
-          <BackgroundGrainient />
+          <DeferredGlobalWidgets />
           <Suspense fallback={null}>
             <NavigationProgress />
             <MetaPixelRouteTracker />
@@ -92,7 +84,6 @@ fbq('track', 'PageView');`,
           <div className="relative z-10 flex flex-col min-h-screen">
             {children}
           </div>
-          <WhatsAppWidget />
         </Providers>
       </body>
     </html>

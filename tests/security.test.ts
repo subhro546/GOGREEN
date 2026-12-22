@@ -46,10 +46,14 @@ import {
   normalizeIndianPhone,
   phoneMatchesBoundary,
   signGuestActivationToken,
+  signOrderViewToken,
   verifyGuestActivationToken,
+  verifyOrderViewToken,
 } from "../src/lib/guestAuth";
 import { PROMOTIONAL_ANNOUNCEMENTS } from "../src/lib/announcements";
 import { calculateCartPricing } from "../src/lib/promotions";
+import cloudinaryLoader from "../src/lib/cloudinaryLoader";
+import robotsConfig from "../src/app/robots";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -1453,6 +1457,183 @@ async function runTests() {
     assert.strictEqual(totals.shippingDiscount, 80);
     assert.strictEqual(totals.finalAmount, 1275);
     assert.strictEqual(totals.paymentStatus, "Paid");
+  });
+
+  console.log("\n12. Order Confirmation, Live Polling & Scroll Fix Tests");
+
+  await test("CONFIRM-01: Signed OrderViewToken verifies valid scopes and rejects tampered tokens", () => {
+    const token = signOrderViewToken({
+      userId: "user_conf_1",
+      orderId: "GGN101",
+      attemptId: "att_conf_1",
+      razorpayOrderId: "order_rzp_101",
+    });
+    const verified = verifyOrderViewToken(token);
+    assert.ok(verified, "Valid OrderViewToken must verify");
+    assert.strictEqual(verified.userId, "user_conf_1");
+    assert.strictEqual(verified.orderId, "GGN101");
+    assert.strictEqual(verified.attemptId, "att_conf_1");
+    assert.strictEqual(verified.razorpayOrderId, "order_rzp_101");
+
+    const tampered = token.slice(0, -3) + "xyz";
+    assert.strictEqual(verifyOrderViewToken(tampered), null, "Tampered OrderViewToken must fail");
+  });
+
+  await test("CONFIRM-02: Order confirmation UI enforces instant scroll-to-top, 2s polling, stepper & failure recovery", () => {
+    const clientSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/OrderConfirmationClient.tsx"),
+      "utf8"
+    );
+    const cartSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/app/cart/page.tsx"),
+      "utf8"
+    );
+    const statusRouteSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/app/api/orders/status/route.ts"),
+      "utf8"
+    );
+    const tickerSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/AnnouncementTicker.tsx"),
+      "utf8"
+    );
+    const topBarSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/TopBar.tsx"),
+      "utf8"
+    );
+
+    // Scroll fix & 2s polling checks
+    assert.ok(clientSrc.includes("window.scrollTo({ top: 0"), "Must force immediate scroll-to-top");
+    assert.ok(clientSrc.includes("POLL_INTERVAL_MS = 2000"), "Must poll every 2 seconds");
+    assert.ok(clientSrc.includes("/api/orders/status"), "Must poll /api/orders/status");
+
+    // Stepper & celebratory states
+    assert.ok(clientSrc.includes("Order Confirmed!"), "Must render celebratory headline");
+    assert.ok(clientSrc.includes("Order Placed"), "Stepper must include Order Placed");
+    assert.ok(clientSrc.includes("Packing Your Plants"), "Stepper must include Packing Your Plants");
+    assert.ok(clientSrc.includes("Out for Delivery"), "Stepper must include Out for Delivery");
+    assert.ok(clientSrc.includes("Delivered"), "Stepper must include Delivered");
+
+    // Graceful payment.failed recovery without losing cart
+    assert.ok(clientSrc.includes('href="/checkout"'), "Failure state must link Try Again to /checkout");
+    assert.ok(clientSrc.includes("Try Again"), "Failure state must display Try Again button");
+
+    // Cart redirects both COD and Prepaid to /order-confirmation
+    assert.ok(cartSrc.includes("/order-confirmation"), "Cart checkout must redirect to /order-confirmation");
+
+    // Distraction-free chrome suppression
+    assert.ok(tickerSrc.includes("/order-confirmation"), "AnnouncementTicker must hide on /order-confirmation");
+    assert.ok(topBarSrc.includes("/order-confirmation"), "TopBar must hide on /order-confirmation");
+
+    // Status API handles CONFIRMED, PENDING, and FAILED states with no-store headers
+    assert.ok(statusRouteSrc.includes('state: "CONFIRMED"'), "Status API must return CONFIRMED state");
+    assert.ok(statusRouteSrc.includes('state: "PENDING"'), "Status API must return PENDING state");
+    assert.ok(statusRouteSrc.includes('state: "FAILED"'), "Status API must return FAILED state");
+    assert.ok(statusRouteSrc.includes("no-store"), "Status API must disable caching");
+  });
+
+  console.log("\n13. Production Conflicts, Cloudinary Loader, TBT & SEO Tests");
+
+  await test("PERF-01: No conflicting icon/metadata files exist in public/, and robots.ts protects /api/ and /admin/", () => {
+    assert.strictEqual(
+      fs.existsSync(path.join(process.cwd(), "public/favicon.ico")),
+      false,
+      "public/favicon.ico must be deleted to prevent 500 conflict with src/app/favicon.ico"
+    );
+    assert.strictEqual(
+      fs.existsSync(path.join(process.cwd(), "public/icon.png")),
+      false,
+      "public/icon.png must be deleted to prevent 500 conflict with src/app/icon.png"
+    );
+    assert.strictEqual(
+      fs.existsSync(path.join(process.cwd(), "public/robots.txt")),
+      false,
+      "public/robots.txt must not conflict with src/app/robots.ts"
+    );
+    assert.strictEqual(
+      fs.existsSync(path.join(process.cwd(), "public/sitemap.xml")),
+      false,
+      "public/sitemap.xml must not conflict with src/app/sitemap.ts"
+    );
+    assert.strictEqual(
+      fs.existsSync(path.join(process.cwd(), "src/app/favicon.ico")),
+      true,
+      "src/app/favicon.ico must remain present"
+    );
+    assert.strictEqual(
+      fs.existsSync(path.join(process.cwd(), "src/app/icon.png")),
+      true,
+      "src/app/icon.png must remain present"
+    );
+
+    const r = robotsConfig();
+    const firstRule = Array.isArray(r.rules) ? r.rules[0] : r.rules;
+    const disallowed = Array.isArray(firstRule.disallow)
+      ? firstRule.disallow
+      : [firstRule.disallow];
+    assert.ok(disallowed.includes("/api/"), "robots.ts must disallow /api/");
+    assert.ok(disallowed.includes("/admin/"), "robots.ts must disallow /admin/");
+  });
+
+  await test("PERF-02: Custom Cloudinary loader transforms Cloudinary & Unsplash URLs directly on CDN", () => {
+    const cldUrl =
+      "https://res.cloudinary.com/dm91gnix2/image/upload/v1720000000/plants/monstera.jpg";
+    const transformed = cloudinaryLoader({ src: cldUrl, width: 640 });
+    assert.strictEqual(
+      transformed,
+      "https://res.cloudinary.com/dm91gnix2/image/upload/f_auto,q_auto,c_limit,w_640/v1720000000/plants/monstera.jpg"
+    );
+
+    // Idempotent if f_auto already exists
+    const reTransformed = cloudinaryLoader({ src: transformed, width: 320 });
+    assert.strictEqual(
+      reTransformed,
+      "https://res.cloudinary.com/dm91gnix2/image/upload/f_auto,q_auto,c_limit,w_320/v1720000000/plants/monstera.jpg"
+    );
+
+    const unsplash = cloudinaryLoader({
+      src: "https://images.unsplash.com/photo-1518531933037-91b2f5f229cc?q=80",
+      width: 256,
+    });
+    assert.ok(unsplash.includes("w=256") && unsplash.includes("auto=format"));
+
+    const localAsset = cloudinaryLoader({ src: "/logo.png", width: 96 });
+    assert.strictEqual(localAsset, "/logo.png?w=96");
+  });
+
+  await test("PERF-03: Third-party scripts are deferred via lazyOnload and webhook persists error_reason/source/step", () => {
+    const layoutSrc = fs.readFileSync(path.join(process.cwd(), "src/app/layout.tsx"), "utf8");
+    const cartSrc = fs.readFileSync(path.join(process.cwd(), "src/app/cart/page.tsx"), "utf8");
+    const webhookSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/app/api/webhooks/razorpay/route.ts"),
+      "utf8"
+    );
+    const promoGridSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/PromoGrid.tsx"),
+      "utf8"
+    );
+
+    assert.ok(
+      !layoutSrc.includes("checkout.razorpay.com"),
+      "Razorpay SDK must never be loaded globally in layout.tsx"
+    );
+    assert.ok(
+      layoutSrc.includes('strategy="lazyOnload"'),
+      "Meta Pixel in layout.tsx must use strategy=lazyOnload"
+    );
+    assert.ok(
+      cartSrc.includes('strategy="lazyOnload"'),
+      "Razorpay SDK in cart/page.tsx must use strategy=lazyOnload"
+    );
+    assert.ok(
+      !promoGridSrc.includes('"use client"'),
+      "PromoGrid must remain a zero-JS Server Component"
+    );
+    assert.ok(
+      webhookSrc.includes("error_reason") &&
+        webhookSrc.includes("error_source") &&
+        webhookSrc.includes("error_step"),
+      "Razorpay webhook must extract error_reason, error_source, and error_step"
+    );
   });
 
   console.log("\n==================================================");

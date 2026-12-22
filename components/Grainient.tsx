@@ -635,9 +635,14 @@ const Grainient: React.FC<GrainientProps> = ({
       }
     });
     intersection.observe(container);
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('pointerdown', onPointerDown, { passive: true });
-    document.documentElement.addEventListener('pointerleave', onPointerLeave);
+    const enablePointerTracking = Boolean(
+      settingsRef.current.interactive || settingsRef.current.clickSwirl
+    );
+    if (enablePointerTracking) {
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      window.addEventListener('pointerdown', onPointerDown, { passive: true });
+      document.documentElement.addEventListener('pointerleave', onPointerLeave);
+    }
     document.addEventListener('visibilitychange', onVisibility);
     resize();
     wakeRef.current = wake;
@@ -647,9 +652,11 @@ const Grainient: React.FC<GrainientProps> = ({
       wakeRef.current = null;
       resizeObserver.disconnect();
       intersection.disconnect();
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerdown', onPointerDown);
-      document.documentElement.removeEventListener('pointerleave', onPointerLeave);
+      if (enablePointerTracking) {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerdown', onPointerDown);
+        document.documentElement.removeEventListener('pointerleave', onPointerLeave);
+      }
       document.removeEventListener('visibilitychange', onVisibility);
       gl.deleteTexture(target);
       gl.deleteFramebuffer(buffer);
@@ -660,9 +667,32 @@ const Grainient: React.FC<GrainientProps> = ({
     };
   }, []);
 
+  const colorsKey = palette.join(',');
   useEffect(() => {
     wakeRef.current?.();
-  });
+  }, [
+    colorsKey,
+    type,
+    angle,
+    bands,
+    speed,
+    flow,
+    scale,
+    softness,
+    silk,
+    grainAmount,
+    grainSize,
+    grainAnimated,
+    contrast,
+    saturation,
+    variation,
+    interactive,
+    stir,
+    clickSwirl,
+    intro,
+    lightMode,
+    dpr,
+  ]);
 
   return (
     <div

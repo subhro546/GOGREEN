@@ -3,13 +3,7 @@
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import { FaChevronDown } from 'react-icons/fa';
-
-interface MenuCategory {
-  name: string;
-  image: string;
-  tag: string;
-  subcategories: string[];
-}
+import { fetchMenuCategoriesCached, MenuCategory } from '../src/lib/menuCategoriesCache';
 
 const CategoryBar = () => {
   const [categories, setCategories] = useState<MenuCategory[]>([]);
@@ -18,26 +12,14 @@ const CategoryBar = () => {
 
   useEffect(() => {
     let cancelled = false;
-    const fetchCategories = async (attempt = 0) => {
-      try {
-        const res = await fetch('/api/categories/menu');
-        if (cancelled) return;
-        if (res.ok) {
-          const data = await res.json();
-          setCategories(data);
-        }
-      } catch (err) {
-        if (cancelled) return;
-        // Retry up to 3 times with exponential backoff (500ms, 1s, 2s)
-        if (attempt < 3) {
-          setTimeout(() => fetchCategories(attempt + 1), 500 * Math.pow(2, attempt));
-        } else {
-          console.error('Error fetching categories for bar after retries:', err);
-        }
+    fetchMenuCategoriesCached().then((data) => {
+      if (!cancelled && data.length > 0) {
+        setCategories(data);
       }
+    });
+    return () => {
+      cancelled = true;
     };
-    fetchCategories();
-    return () => { cancelled = true; };
   }, []);
 
   const handleMouseEnter = (catName: string) => {

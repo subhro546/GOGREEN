@@ -5,13 +5,12 @@ import { useCart } from "../../context/CartContext";
 import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
 import Link from "next/link";
+import Script from "next/script";
 import { useState, useEffect, useRef } from "react";
-import { trackInitiateCheckout, trackPurchase } from "../../lib/metaPixel";
+import { trackInitiateCheckout } from "../../lib/metaPixel";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import GuestOrderConfirmation, {
-  GuestCompletedOrderSummary,
-} from "../../../components/GuestOrderConfirmation";
+import { saveOrderConfirmationContext } from "../../lib/orderConfirmationSession";
 import {
   AUTO_DISCOUNT_THRESHOLD,
   calculateCartPricing,
@@ -57,7 +56,7 @@ function buildAddressString(f: AddressForm): string {
 }
 
 export default function CartPage() {
-  const { items, updateQuantity, removeItem, totalPrice, clearCart } = useCart();
+  const { items, updateQuantity, removeItem, totalPrice } = useCart();
   const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [savedAddresses, setSavedAddresses] = useState<{ id: string; address: string }[]>([]);
@@ -78,8 +77,6 @@ export default function CartPage() {
   }>({ configured: false, available: false, product: null });
 
   // Guest checkout states (direct checkout, no OTP required)
-  const [completedGuestOrder, setCompletedGuestOrder] =
-    useState<GuestCompletedOrderSummary | null>(null);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const isSubmittingOrderRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
@@ -168,11 +165,6 @@ export default function CartPage() {
       // Ignore storage read errors
     }
 
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.async = true;
-    document.body.appendChild(script);
-
     // Fetch configured free promotional plant info (read-only)
     fetch("/api/promotions/free-plant")
       .then((res) => (res.ok ? res.json() : null))
@@ -257,14 +249,6 @@ export default function CartPage() {
     </div>
   );
 
-  const clearGuestCheckoutDraft = () => {
-    try {
-      localStorage.removeItem(CHECKOUT_DRAFT_STORAGE_KEY);
-    } catch {
-      // Ignore
-    }
-  };
-
   const executeOrderPlacement = async () => {
     if (isSubmittingOrderRef.current) return;
     isSubmittingOrderRef.current = true;
@@ -318,34 +302,20 @@ export default function CartPage() {
           return;
         }
 
-        trackPurchase({
-          orderId: data.orderDbId,
-          items: checkoutItemsSnapshot,
-          totalValue: typeof data.totalAmount === "number" ? data.totalAmount : checkoutTotalSnapshot,
-        });
         idempotencyKeyRef.current = null;
-        clearCart();
+        saveOrderConfirmationContext({
+          orderId: data.orderDbId,
+          paymentMethod: "cod",
+          viewToken: data.viewToken,
+          canActivateAccount: Boolean(data.canActivateAccount),
+          activationToken: data.activationToken,
+          createdAt: Date.now(),
+        });
 
-        if (!session?.user?.id) {
-          clearGuestCheckoutDraft();
-          setCompletedGuestOrder({
-            orderId: data.orderDbId,
-            paymentMethod: "cod",
-            totalAmount: typeof data.totalAmount === "number" ? data.totalAmount : checkoutTotalSnapshot,
-            shippingAddress,
-            customerName: addressForm.fullName.trim() || "Valued Customer",
-            phone: activePhone,
-            canActivateAccount: Boolean(data.canActivateAccount),
-            activationToken: data.activationToken,
-          });
-        } else {
-          alert(
-            "Order placed! You will pay ₹" +
-              finalTotal.toFixed(2) +
-              " on delivery (includes shipping and ₹49 COD fee)."
-          );
-          router.push("/orders");
-        }
+        router.push(
+          `/order-confirmation/${encodeURIComponent(data.orderDbId)}?mode=cod`,
+          { scroll: true }
+        );
         return;
       }
 
@@ -374,51 +344,38 @@ export default function CartPage() {
       }
 
       const guestTokenToUse = session?.user?.id ? undefined : orderData.guestToken;
+      const attemptQuery = new URLSearchParams();
+      if (orderData.attemptId) attemptQuery.set("attemptId", orderData.attemptId);
+      if (orderData.id) attemptQuery.set("ref", orderData.id);
+      attemptQuery.set("mode", "prepaid");
+
+      saveOrderConfirmationContext({
+        attemptId: orderData.attemptId,
+        razorpayOrderId: orderData.id,
+        paymentMethod: "prepaid",
+        viewToken: orderData.viewToken,
+        guestToken: guestTokenToUse,
+        createdAt: Date.now(),
+      });
 
       if (orderData.isMock) {
-        const verifyRes = await fetch("/api/verify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+        idempotencyKeyRef.current = null;
+        saveOrderConfirmationContext({
+          attemptId: orderData.attemptId,
+          razorpayOrderId: orderData.id,
+          paymentMethod: "prepaid",
+          viewToken: orderData.viewToken,
+          guestToken: guestTokenToUse,
+          pendingVerify: {
             razorpay_payment_id: "pay_mock_" + Math.random().toString(36).substring(2, 9),
             razorpay_order_id: orderData.id,
             razorpay_signature: "mock_signature",
             guestToken: guestTokenToUse,
             isMock: true,
-          }),
+          },
+          createdAt: Date.now(),
         });
-        const verifyData = await verifyRes.json();
-        if (verifyRes.ok) {
-          trackPurchase({
-            orderId: verifyData.orderId || orderData.id,
-            items: checkoutItemsSnapshot,
-            totalValue: checkoutTotalSnapshot,
-          });
-          idempotencyKeyRef.current = null;
-          clearCart();
-
-          if (!session?.user?.id) {
-            clearGuestCheckoutDraft();
-            setCompletedGuestOrder({
-              orderId: verifyData.orderId,
-              paymentMethod: "prepaid",
-              totalAmount:
-                typeof verifyData.totalAmount === "number"
-                  ? verifyData.totalAmount
-                  : checkoutTotalSnapshot,
-              shippingAddress,
-              customerName: addressForm.fullName.trim() || "Valued Customer",
-              phone: activePhone,
-              canActivateAccount: Boolean(verifyData.canActivateAccount),
-              activationToken: verifyData.activationToken,
-            });
-          } else {
-            alert("Order placed successfully!");
-            router.push("/orders");
-          }
-        } else {
-          setCheckoutNotice(verifyData.message || "Failed to verify order payment.");
-        }
+        router.push(`/order-confirmation?${attemptQuery.toString()}`, { scroll: true });
         return;
       }
 
@@ -442,6 +399,8 @@ export default function CartPage() {
         }
       };
 
+      let paymentHandled = false;
+
       const options = {
         key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
         amount: orderData.amount,
@@ -449,54 +408,30 @@ export default function CartPage() {
         name: "GoGreen Nursery",
         description: "Plant Purchase",
         order_id: orderData.id,
-        handler: async (response: {
+        handler: (response: {
           razorpay_payment_id: string;
           razorpay_order_id: string;
           razorpay_signature: string;
         }) => {
-          const verifyRes = await fetch("/api/verify", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
+          paymentHandled = true;
+          idempotencyKeyRef.current = null;
+          saveOrderConfirmationContext({
+            attemptId: orderData.attemptId,
+            razorpayOrderId: orderData.id,
+            paymentMethod: "prepaid",
+            viewToken: orderData.viewToken,
+            guestToken: guestTokenToUse,
+            pendingVerify: {
               ...response,
               guestToken: guestTokenToUse,
-            }),
+            },
+            createdAt: Date.now(),
           });
-          const verifyData = await verifyRes.json();
-          if (verifyRes.ok) {
-            trackPurchase({
-              orderId: verifyData.orderId || orderData.id,
-              items: checkoutItemsSnapshot,
-              totalValue: checkoutTotalSnapshot,
-            });
-            idempotencyKeyRef.current = null;
-            clearCart();
-
-            if (!session?.user?.id) {
-              clearGuestCheckoutDraft();
-              setCompletedGuestOrder({
-                orderId: verifyData.orderId,
-                paymentMethod: "prepaid",
-                totalAmount:
-                  typeof verifyData.totalAmount === "number"
-                    ? verifyData.totalAmount
-                    : checkoutTotalSnapshot,
-                shippingAddress,
-                customerName: addressForm.fullName.trim() || "Valued Customer",
-                phone: activePhone,
-                canActivateAccount: Boolean(verifyData.canActivateAccount),
-                activationToken: verifyData.activationToken,
-              });
-            } else {
-              alert("Payment successful! Order placed.");
-              router.push("/orders");
-            }
-          } else {
-            setCheckoutNotice(verifyData.message || "Payment verification failed.");
-          }
+          router.push(`/order-confirmation?${attemptQuery.toString()}`, { scroll: true });
         },
         modal: {
           ondismiss: () => {
+            if (paymentHandled) return;
             idempotencyKeyRef.current = null;
             reportPaymentAttemptStatus("CANCELLED", "Customer closed payment window");
             setCheckoutNotice("Payment was cancelled. No order has been placed.");
@@ -504,17 +439,35 @@ export default function CartPage() {
         },
         prefill: {
           name: session?.user?.name || addressForm.fullName || "Customer",
-          email: session?.user?.email || "",
+          email: session?.user?.email || addressForm.email.trim() || "",
           contact: activePhone || "",
         },
         theme: { color: "#2e7d32" },
       };
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rzp1 = new (window as { Razorpay?: any }).Razorpay(options);
-      rzp1.on("payment.failed", (r: { error: { description: string } }) => {
+      rzp1.on("payment.failed", (r: { error?: { description?: string } }) => {
+        paymentHandled = true;
         idempotencyKeyRef.current = null;
-        reportPaymentAttemptStatus("FAILED", r.error.description);
-        setCheckoutNotice("Payment failed: " + r.error.description + ". No order has been placed.");
+        const reason = r?.error?.description || "Payment was declined by your bank or gateway.";
+        saveOrderConfirmationContext({
+          attemptId: orderData.attemptId,
+          razorpayOrderId: orderData.id,
+          paymentMethod: "prepaid",
+          viewToken: orderData.viewToken,
+          guestToken: guestTokenToUse,
+          failureReason: reason,
+          createdAt: Date.now(),
+        });
+        reportPaymentAttemptStatus("FAILED", reason);
+        try {
+          rzp1.close();
+        } catch {
+          // Ignore close error
+        }
+        const failQuery = new URLSearchParams(attemptQuery);
+        failQuery.set("payment", "failed");
+        router.push(`/order-confirmation?${failQuery.toString()}`, { scroll: true });
       });
       rzp1.open();
     } catch (error) {
@@ -565,16 +518,19 @@ export default function CartPage() {
 
   return (
     <>
+      <Script
+        id="razorpay-checkout-js"
+        src="https://checkout.razorpay.com/v1/checkout.js"
+        strategy="lazyOnload"
+      />
       <Navbar />
       <main className="flex-1 pt-24 pb-16 bg-transparent min-h-screen">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <h1 className="text-4xl font-heading font-bold text-brand-secondary italic mb-8">
-            {completedGuestOrder ? "Order Confirmation" : "Your Cart"}
+            Your Cart
           </h1>
 
-          {completedGuestOrder ? (
-            <GuestOrderConfirmation order={completedGuestOrder} />
-          ) : items.length === 0 ? (
+          {items.length === 0 ? (
             <div className="text-center py-20 bg-white rounded-3xl shadow-sm border border-brand/5">
               <div className="text-6xl mb-6">🛒</div>
               <h2 className="text-2xl font-bold text-brand-secondary mb-2">Your cart is empty</h2>

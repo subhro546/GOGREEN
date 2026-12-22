@@ -8,13 +8,7 @@ import { useTheme } from '../src/context/ThemeContext';
 import { useEffect, useState, useRef } from 'react';
 import { FaSearch, FaShoppingCart, FaHeart, FaBars, FaTimes, FaUser, FaSignOutAlt, FaPhoneAlt, FaEnvelope, FaWhatsapp, FaChevronDown, FaChevronRight } from 'react-icons/fa';
 import { useSession, signOut } from 'next-auth/react';
-
-interface MenuCategory {
-  name: string;
-  image: string;
-  tag: string;
-  subcategories: string[];
-}
+import { fetchMenuCategoriesCached, MenuCategory } from '../src/lib/menuCategoriesCache';
 
 const Navbar = () => {
   const { totalItems } = useCart();
@@ -139,20 +133,17 @@ const Navbar = () => {
     setMounted(true);
   }, []);
 
-  // Fetch menu categories
+  // Fetch menu categories via shared cache (avoids duplicate fetch with CategoryBar)
   useEffect(() => {
-    const fetchMenu = async () => {
-      try {
-        const res = await fetch('/api/categories/menu');
-        if (res.ok) {
-          const data = await res.json();
-          setMenuCategories(data);
-        }
-      } catch (err) {
-        console.error('Error fetching menu:', err);
+    let cancelled = false;
+    fetchMenuCategoriesCached().then((data) => {
+      if (!cancelled && data.length > 0) {
+        setMenuCategories(data);
       }
+    });
+    return () => {
+      cancelled = true;
     };
-    fetchMenu();
   }, []);
 
   // Close desktop menu when clicking outside
@@ -246,6 +237,7 @@ const Navbar = () => {
               <form onSubmit={handleSearchSubmit}>
                 <input 
                   type="text" 
+                  aria-label="Search plants and pots"
                   placeholder="Search plants, pots..." 
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -326,6 +318,7 @@ const Navbar = () => {
         <form onSubmit={handleSearchSubmit} className="relative w-full">
           <input 
             type="text" 
+            aria-label="Search plants, seeds, and pots"
             placeholder="Search plants, seeds, pots..." 
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}

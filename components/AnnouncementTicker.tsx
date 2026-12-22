@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { PROMOTIONAL_ANNOUNCEMENTS } from "../src/lib/announcements";
 
 function AnnouncementGroup({ isDuplicate = false }: { isDuplicate?: boolean }) {
@@ -28,6 +29,9 @@ function AnnouncementGroup({ isDuplicate = false }: { isDuplicate?: boolean }) {
 }
 
 export default function AnnouncementTicker() {
+  const pathname = usePathname();
+  if (pathname?.startsWith("/order-confirmation")) return null;
+
   return (
     <div
       role="region"

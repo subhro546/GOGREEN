@@ -77,7 +77,13 @@ export async function POST(req: Request) {
         await markPaymentAttemptTerminal({
           razorpayOrderId,
           status: "FAILED",
-          reason: paymentEntity?.error_description || paymentEntity?.error_reason || "Payment failed",
+          reason:
+            paymentEntity?.error_description ||
+            paymentEntity?.error_reason ||
+            "Payment failed",
+          errorReason: paymentEntity?.error_reason ?? null,
+          errorSource: paymentEntity?.error_source ?? null,
+          errorStep: paymentEntity?.error_step ?? null,
         });
       }
       return NextResponse.json({ received: true, status: "FAILED" });

@@ -1,9 +1,11 @@
 "use client";
 
 import { FaWhatsapp } from "react-icons/fa";
+import { usePathname } from "next/navigation";
 import { useState, useEffect } from "react";
 
 export default function WhatsAppWidget() {
+  const pathname = usePathname();
   const [showTooltip, setShowTooltip] = useState(false);
 
   useEffect(() => {
@@ -16,6 +18,8 @@ export default function WhatsAppWidget() {
       clearTimeout(hideTimer);
     };
   }, []);
+
+  if (pathname?.startsWith("/order-confirmation")) return null;
 
   return (
     <div className="fixed bottom-6 right-6 z-50 flex flex-col items-end pointer-events-none">
@@ -33,7 +37,9 @@ export default function WhatsAppWidget() {
           <p className="text-text-dark/70 text-[10px]">Chat with our plant experts!</p>
         </div>
         <button 
+          type="button"
           onClick={() => setShowTooltip(false)}
+          aria-label="Close WhatsApp chat prompt"
           className="text-text-dark/40 hover:text-text-dark ml-2 font-bold text-sm"
         >
           &times;
@@ -54,17 +60,6 @@ export default function WhatsAppWidget() {
         
         <FaWhatsapp size={32} />
       </a>
-
-      {/* Animation Styles */}
-      <style jsx global>{`
-        @keyframes bounce-subtle {
-          0%, 100% { transform: translateY(0); }
-          50% { transform: translateY(-4px); }
-        }
-        .animate-bounce-subtle {
-          animation: bounce-subtle 4s ease-in-out infinite;
-        }
-      `}</style>
     </div>
   );
 }

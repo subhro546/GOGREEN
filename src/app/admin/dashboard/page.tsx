@@ -34,12 +34,31 @@ export default async function AdminDashboard() {
     }),
   ]);
 
-  const recentOrders = await prisma.order.findMany({
-    where: confirmedOrdersWhere,
-    take: 5,
-    orderBy: { createdAt: "desc" },
-    include: { user: { select: { name: true, email: true } } },
-  });
+  const [recentOrders, failedAttempts] = await Promise.all([
+    prisma.order.findMany({
+      where: confirmedOrdersWhere,
+      take: 5,
+      orderBy: { createdAt: "desc" },
+      include: { user: { select: { name: true, email: true } } },
+    }),
+    prisma.paymentAttempt.findMany({
+      where: { status: "FAILED" },
+      take: 10,
+      orderBy: { updatedAt: "desc" },
+      select: {
+        id: true,
+        razorpayOrderId: true,
+        amount: true,
+        customerName: true,
+        guestPhone: true,
+        failureReason: true,
+        errorReason: true,
+        errorSource: true,
+        errorStep: true,
+        updatedAt: true,
+      },
+    }),
+  ]);
 
   const totalRevenue = revenueRaw._sum.totalAmount || 0;
 
@@ -158,6 +177,94 @@ export default async function AdminDashboard() {
                     </tr>
                   );
                 })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Failed Payment Attempts Telemetry (kept separate from confirmed orders & revenue) */}
+      <div className="bg-white rounded-2xl shadow-sm border border-brand/5 overflow-hidden">
+        <div className="p-6 border-b border-brand/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xl font-bold text-brand-secondary">
+              Recent Failed Payment Attempts
+            </h2>
+            <p className="text-xs text-text-dark/55 mt-0.5">
+              Diagnostic log from Razorpay webhooks (excluded from confirmed orders and revenue).
+            </p>
+          </div>
+          <span className="text-xs font-bold px-3 py-1 rounded-full bg-red-50 text-red-700 border border-red-100 self-start sm:self-center">
+            {failedAttempts.length} Recent
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="bg-brand-hero/50 text-text-dark/60 text-sm">
+                <th className="p-4 font-medium">Razorpay Ref</th>
+                <th className="p-4 font-medium">Customer</th>
+                <th className="p-4 font-medium">Amount</th>
+                <th className="p-4 font-medium">Gateway Telemetry</th>
+                <th className="p-4 font-medium hidden md:table-cell">Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {failedAttempts.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-8 text-center text-text-dark/50 text-sm">
+                    No failed payment attempts recorded.
+                  </td>
+                </tr>
+              ) : (
+                failedAttempts.map((attempt) => (
+                  <tr
+                    key={attempt.id}
+                    className="hover:bg-brand-hero/30 transition-colors border-t border-brand/5 text-sm"
+                  >
+                    <td className="p-4 font-mono text-xs font-bold text-text-dark">
+                      {attempt.razorpayOrderId}
+                    </td>
+                    <td className="p-4">
+                      <p className="font-medium text-text-dark">
+                        {attempt.customerName || "Customer"}
+                      </p>
+                      {attempt.guestPhone && (
+                        <p className="text-xs text-text-dark/50 font-mono">
+                          +91 {attempt.guestPhone}
+                        </p>
+                      )}
+                    </td>
+                    <td className="p-4 font-bold text-text-dark">
+                      ₹{attempt.amount.toFixed(2)}
+                    </td>
+                    <td className="p-4">
+                      <div className="flex flex-wrap gap-1.5 mb-1">
+                        {attempt.errorReason && (
+                          <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                            reason: {attempt.errorReason}
+                          </span>
+                        )}
+                        {attempt.errorSource && (
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                            source: {attempt.errorSource}
+                          </span>
+                        )}
+                        {attempt.errorStep && (
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                            step: {attempt.errorStep}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-text-dark/70">
+                        {attempt.failureReason || "Payment failed"}
+                      </p>
+                    </td>
+                    <td className="p-4 text-xs text-text-dark/60 hidden md:table-cell">
+                      {new Date(attempt.updatedAt).toLocaleString()}
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>

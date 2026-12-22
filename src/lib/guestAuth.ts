@@ -8,6 +8,7 @@ export const OTP_RATE_LIMIT_MAX_SENDS = 5;
 export const OTP_RATE_LIMIT_WINDOW_MINUTES = 15;
 export const GUEST_CHECKOUT_TOKEN_TTL_SECONDS = 20 * 60; // 20 minutes
 export const ACTIVATION_TOKEN_TTL_SECONDS = 30 * 60; // 30 minutes
+export const ORDER_VIEW_TOKEN_TTL_SECONDS = 2 * 60 * 60; // 2 hours
 
 function getSigningSecret(): string {
   const secret = process.env.NEXTAUTH_SECRET;
@@ -155,6 +156,38 @@ export function verifyGuestActivationToken(token: unknown): ActivationTokenPaylo
     !parsed.phone ||
     !parsed.orderId
   ) {
+    return null;
+  }
+  return parsed;
+}
+
+export interface OrderViewTokenPayload extends SignedPayload {
+  typ: "order_view";
+  userId: string;
+  orderId?: string;
+  attemptId?: string;
+  razorpayOrderId?: string;
+}
+
+export function signOrderViewToken(params: {
+  userId: string;
+  orderId?: string;
+  attemptId?: string;
+  razorpayOrderId?: string;
+}): string {
+  return signPayload({
+    typ: "order_view",
+    userId: params.userId,
+    ...(params.orderId ? { orderId: params.orderId } : {}),
+    ...(params.attemptId ? { attemptId: params.attemptId } : {}),
+    ...(params.razorpayOrderId ? { razorpayOrderId: params.razorpayOrderId } : {}),
+    exp: Date.now() + ORDER_VIEW_TOKEN_TTL_SECONDS * 1000,
+  });
+}
+
+export function verifyOrderViewToken(token: unknown): OrderViewTokenPayload | null {
+  const parsed = verifySignedPayload<OrderViewTokenPayload>(token);
+  if (!parsed || parsed.typ !== "order_view" || !parsed.userId) {
     return null;
   }
   return parsed;

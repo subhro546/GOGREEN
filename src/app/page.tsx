@@ -1,7 +1,7 @@
 import Navbar from "../../components/Navbar";
 import CategoryBar from "../../components/CategoryBar";
 import CategoriesSection from "../../components/CategoriesSection";
-import BannerCarousel from "../../components/BannerCarousel";
+import BannerCarouselSection from "../../components/BannerCarouselSection";
 import FeaturedProducts from "../../components/FeaturedProducts";
 import PromoGrid from "../../components/PromoGrid";
 import TestimonialSection from "../../components/TestimonialSection";
@@ -17,7 +17,7 @@ export default function HomePage() {
       <main className="flex-1 flex flex-col">
         <CategoriesSection />
         <FeaturedProducts />
-        <BannerCarousel />
+        <BannerCarouselSection />
         <PromoGrid />
         <TestimonialSection />
       </main>

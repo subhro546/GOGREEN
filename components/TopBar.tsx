@@ -1,6 +1,7 @@
 "use client";
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useSession, signOut } from 'next-auth/react';
 import { 
   FaFacebookF, 
@@ -14,6 +15,9 @@ import {
 
 const TopBar = () => {
   const { data: session } = useSession();
+  const pathname = usePathname();
+
+  if (pathname?.startsWith("/order-confirmation")) return null;
 
   return (
     <div className="bg-brand-topbar text-white text-[10px] sm:text-xs py-2 px-2 sm:px-6 lg:px-8 relative z-50">
@@ -49,7 +53,12 @@ const TopBar = () => {
           
           {session ? (
             <div className="relative group border-l border-white/20 pl-2 md:pl-4">
-              <button className="flex items-center space-x-1 hover:text-brand-light transition-colors">
+              <button
+                type="button"
+                aria-label="Account menu"
+                aria-haspopup="true"
+                className="flex items-center space-x-1 hover:text-brand-light transition-colors"
+              >
                 <FaUser />
                 <span>{session.user?.name?.split(' ')[0] || 'My Account'}</span>
               </button>

@@ -118,6 +118,9 @@ model PaymentAttempt {
   idempotencyKey    String?
   orderId           String?  @unique
   failureReason     String?
+  errorReason       String?
+  errorSource       String?
+  errorStep         String?
   expiresAt         DateTime
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt

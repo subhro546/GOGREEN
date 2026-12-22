@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 
 const NavigationProgress = () => {
@@ -8,15 +8,27 @@ const NavigationProgress = () => {
   const searchParams = useSearchParams();
   const [isNavigating, setIsNavigating] = useState(false);
   const [progress, setProgress] = useState(0);
+  const stepTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  const clearStepTimers = useCallback(() => {
+    for (const timer of stepTimersRef.current) {
+      clearTimeout(timer);
+    }
+    stepTimersRef.current = [];
+  }, []);
 
   // Detect route changes to stop the progress bar
   useEffect(() => {
+    clearStepTimers();
     setIsNavigating(false);
-    setProgress(100);
+    setProgress((prev) => (prev > 0 ? 100 : 0));
 
     const timeout = setTimeout(() => setProgress(0), 300);
-    return () => clearTimeout(timeout);
-  }, [pathname, searchParams]);
+    return () => {
+      clearTimeout(timeout);
+      clearStepTimers();
+    };
+  }, [pathname, searchParams, clearStepTimers]);
 
   // Listen for click events on anchor/link elements to start the progress bar
   const handleClick = useCallback((e: MouseEvent) => {
@@ -54,18 +66,15 @@ const NavigationProgress = () => {
     if (href === currentUrl) return;
 
     // Start progress
+    clearStepTimers();
     setIsNavigating(true);
     setProgress(30);
 
     // Simulate progress
     const t1 = setTimeout(() => setProgress(60), 200);
     const t2 = setTimeout(() => setProgress(80), 600);
-
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
-  }, []);
+    stepTimersRef.current = [t1, t2];
+  }, [clearStepTimers]);
 
   useEffect(() => {
     document.addEventListener("click", handleClick, true);

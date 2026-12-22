@@ -258,8 +258,11 @@ export async function markPaymentAttemptTerminal(params: {
   razorpayOrderId: string;
   status: "FAILED" | "CANCELLED";
   reason?: string;
+  errorReason?: string | null;
+  errorSource?: string | null;
+  errorStep?: string | null;
 }) {
-  const { razorpayOrderId, status, reason } = params;
+  const { razorpayOrderId, status, reason, errorReason, errorSource, errorStep } = params;
   const attempt = await prisma.paymentAttempt.findUnique({
     where: { razorpayOrderId },
     select: { id: true, status: true },
@@ -274,6 +277,15 @@ export async function markPaymentAttemptTerminal(params: {
     data: {
       status,
       failureReason: reason ? String(reason).slice(0, 300) : null,
+      ...(errorReason !== undefined
+        ? { errorReason: errorReason ? String(errorReason).slice(0, 120) : null }
+        : {}),
+      ...(errorSource !== undefined
+        ? { errorSource: errorSource ? String(errorSource).slice(0, 120) : null }
+        : {}),
+      ...(errorStep !== undefined
+        ? { errorStep: errorStep ? String(errorStep).slice(0, 120) : null }
+        : {}),
     },
   });
 }

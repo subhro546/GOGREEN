@@ -119,7 +119,7 @@ export default function FeaturedProductsSlider({ products }: { products: Product
           className="w-full flex flex-nowrap overflow-x-auto gap-2.5 sm:gap-6 px-4 sm:px-14 md:px-20 lg:px-28 pb-6 pt-2 snap-x snap-mandatory scroll-smooth scrollbar-hide"
           style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
         >
-          {products.map((product) => (
+          {products.map((product, index) => (
             <div
               key={product.id}
               className="w-[36vw] min-w-[125px] max-w-[155px] sm:w-[280px] md:w-[310px] lg:w-[330px] sm:min-w-0 sm:max-w-none shrink-0 snap-start transition-transform hover:-translate-y-1 duration-300"
@@ -137,6 +137,7 @@ export default function FeaturedProductsSlider({ products }: { products: Product
                 mrp={product.mrp}
                 shippingCharge={product.shippingCharge}
                 isSlider={true}
+                priority={index < 4}
               />
             </div>
           ))}

@@ -55,6 +55,7 @@ const Footer = () => {
             <form className="flex flex-col space-y-2">
               <input 
                 type="email" 
+                aria-label="Email address for newsletter"
                 placeholder="Enter your email" 
                 className="bg-white/10 border border-white/20 text-white placeholder-white/50 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-brand-light/50 transition-all text-sm"
               />
