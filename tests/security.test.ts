@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import crypto from "node:crypto";
 import { CheckoutService } from "../src/services/CheckoutService";
+import { CURATED_TESTIMONIALS } from "../src/lib/testimonials";
 import { AdminProductService } from "../src/services/AdminProductService";
 import { IProductRepository } from "../src/interfaces/IProductRepository";
 import { IOrderRepository } from "../src/interfaces/IOrderRepository";
@@ -280,9 +281,10 @@ async function runTests() {
   // ── TEST CATEGORY 2: CASH ON DELIVERY & STATE HANDLING ──
   console.log("\n2. Cash on Delivery Flow Tests");
 
-  await test("SEC-02: COD order requires purchase below ₹1000 limit", async () => {
+  await test("SEC-02: COD order is capped strictly up to ₹999", async () => {
     const mockProductRepo = new MockProductRepository([
-      { id: "p1", name: "Big Fiddle Leaf Fig", price: 1200, stock: 5, shippingCharge: 0 },
+      { id: "p1", name: "Big Fiddle Leaf Fig", price: 1000, stock: 5, shippingCharge: 0 },
+      { id: "p2", name: "Over Cap Plant", price: 999.5, stock: 5, shippingCharge: 0 },
     ]);
     const mockOrderRepo = new MockOrderRepository();
     const service = new CheckoutService(mockProductRepo, mockOrderRepo);
@@ -291,7 +293,14 @@ async function runTests() {
       async () => {
         await service.processCheckout("user_123", [{ id: "p1", quantity: 1 }], "Address", "cod");
       },
-      /Cash on Delivery is only available for orders below ₹1000/
+      /Cash on Delivery is only available for orders up to ₹999/
+    );
+
+    await assert.rejects(
+      async () => {
+        await service.processCheckout("user_123", [{ id: "p2", quantity: 1 }], "Address", "cod");
+      },
+      /Cash on Delivery is only available for orders up to ₹999/
     );
   });
 
@@ -1255,12 +1264,12 @@ async function runTests() {
     assert.strictEqual(verifyGuestActivationToken(actToken + "tamper"), null);
   });
 
-  await test("TICKER-01: Promotional ticker contains the 3 exact required offer messages", () => {
+  await test("TICKER-01: Promotional ticker contains accurate prepaid offer announcements without free-shipping promises", () => {
     const texts = PROMOTIONAL_ANNOUNCEMENTS.map((a) => a.text);
     assert.deepStrictEqual(texts, [
-      "FREE DELIVERY on orders above ₹399.",
-      "Get ONE FREE PLANT on orders above ₹999.",
-      "GET 15% OFF on orders above ₹1,500.",
+      "Zero COD handling fee when you pay online via UPI or Cards.",
+      "Get ONE FREE PLANT on Prepaid orders above ₹999.",
+      "GET 15% OFF on Prepaid orders above ₹1,500.",
     ]);
   });
 
@@ -1302,63 +1311,82 @@ async function runTests() {
     assert.strictEqual(mockOrderRepo.createdOrders.length, 0, "Prepaid initiation MUST NOT create a confirmed Order");
     assert.strictEqual(createdAttempts.length, 1, "Prepaid initiation MUST create a PaymentAttempt");
     assert.strictEqual(createdAttempts[0].status, "CREATED");
-    assert.strictEqual(createdAttempts[0].shippingDiscount, 50, "Orders >= 399 get free delivery");
-    assert.strictEqual(createdAttempts[0].amount, 600, "Net total reflects free delivery");
+    assert.strictEqual(createdAttempts[0].shippingDiscount, 0, "Prepaid does not waive product shippingCharge");
+    assert.strictEqual(createdAttempts[0].amount, 650, "Net total includes configured ₹50 shippingCharge");
     assert.strictEqual(res.attemptId, "att_test_1");
   });
 
-  await test("PROMO-01: Exact threshold boundaries (398, 399, 998, 999, 1499, 1500)", () => {
-    const p398 = calculateCartPricing({ merchandiseSubtotal: 398, rawShipping: 50, paymentMethod: "prepaid" });
-    assert.strictEqual(p398.freeDeliveryEligible, false);
-    assert.strictEqual(p398.freePlantEligible, false);
-    assert.strictEqual(p398.autoDiscountEligible, false);
-    assert.strictEqual(p398.finalTotal, 448);
-
+  await test("PROMO-01: Exact threshold boundaries (998, 999, 1499, 1500) & no automatic free shipping on Prepaid", () => {
     const p399 = calculateCartPricing({ merchandiseSubtotal: 399, rawShipping: 50, paymentMethod: "prepaid" });
-    assert.strictEqual(p399.freeDeliveryEligible, true);
-    assert.strictEqual(p399.shippingDiscount, 50);
+    assert.strictEqual(p399.freeDeliveryEligible, false);
+    assert.strictEqual(p399.shippingDiscount, 0);
+    assert.strictEqual(p399.netShipping, 50);
     assert.strictEqual(p399.freePlantEligible, false);
     assert.strictEqual(p399.autoDiscountEligible, false);
-    assert.strictEqual(p399.finalTotal, 399);
+    assert.strictEqual(p399.finalTotal, 449);
 
     const p998 = calculateCartPricing({ merchandiseSubtotal: 998, rawShipping: 50, paymentMethod: "prepaid" });
-    assert.strictEqual(p998.freeDeliveryEligible, true);
+    assert.strictEqual(p998.freeDeliveryEligible, false);
     assert.strictEqual(p998.freePlantEligible, false);
     assert.strictEqual(p998.autoDiscountEligible, false);
+    assert.strictEqual(p998.finalTotal, 1048);
 
     const p999 = calculateCartPricing({ merchandiseSubtotal: 999, rawShipping: 50, paymentMethod: "prepaid" });
-    assert.strictEqual(p999.freeDeliveryEligible, true);
+    assert.strictEqual(p999.freeDeliveryEligible, false);
     assert.strictEqual(p999.freePlantEligible, true);
     assert.strictEqual(p999.autoDiscountEligible, false);
+    assert.strictEqual(p999.finalTotal, 1049);
 
     const p1499 = calculateCartPricing({ merchandiseSubtotal: 1499, rawShipping: 80, paymentMethod: "prepaid" });
-    assert.strictEqual(p1499.freeDeliveryEligible, true);
+    assert.strictEqual(p1499.freeDeliveryEligible, false);
     assert.strictEqual(p1499.freePlantEligible, true);
     assert.strictEqual(p1499.autoDiscountEligible, false);
-    assert.strictEqual(p1499.finalTotal, 1499);
+    assert.strictEqual(p1499.finalTotal, 1579);
 
     const p1500 = calculateCartPricing({ merchandiseSubtotal: 1500, rawShipping: 80, paymentMethod: "prepaid" });
-    assert.strictEqual(p1500.freeDeliveryEligible, true);
+    assert.strictEqual(p1500.freeDeliveryEligible, false);
     assert.strictEqual(p1500.freePlantEligible, true);
     assert.strictEqual(p1500.autoDiscountEligible, true);
     assert.strictEqual(p1500.promoDiscount, 225);
-    assert.strictEqual(p1500.finalTotal, 1275);
+    assert.strictEqual(p1500.finalTotal, 1500 - 225 + 80);
   });
 
-  await test("PROMO-02: Coupon compatibility picks better discount only and blocks unintended stacking", () => {
-    // At ₹1,500: Auto 15% (₹225) beats GOGREEN10 (₹150) — no stacking!
-    const g10 = calculateCartPricing({
-      merchandiseSubtotal: 1500,
+  await test("PROMO-02: Retired GOGREEN10 rejected, secret FRIENDSNFAMILY gives 15% OFF on Prepaid, and COD gets zero offers", () => {
+    // Retired coupon must be rejected
+    const retired = calculateCartPricing({
+      merchandiseSubtotal: 600,
       rawShipping: 60,
       paymentMethod: "prepaid",
       couponCode: "GOGREEN10",
     });
-    assert.strictEqual(g10.promoDiscount, 225);
-    assert.strictEqual(g10.couponDiscount, 0);
-    assert.strictEqual(g10.appliedCouponCode, null);
-    assert.ok(g10.couponSupersededMessage);
+    assert.strictEqual(retired.couponDiscount, 0);
+    assert.strictEqual(retired.appliedCouponCode, null);
+    assert.strictEqual(retired.couponError, "Invalid coupon code.");
+    assert.strictEqual(retired.shippingDiscount, 0);
+    assert.strictEqual(retired.finalTotal, 660);
 
-    // At ₹1,500: Auto 15% (₹225) beats WELCOME100 (₹100)
+    // Secret FRIENDSNFAMILY coupon applies 15% discount on Prepaid below ₹1,500
+    const fnfPrepaid = calculateCartPricing({
+      merchandiseSubtotal: 600,
+      rawShipping: 60,
+      paymentMethod: "prepaid",
+      couponCode: "friendsnfamily",
+    });
+    assert.strictEqual(fnfPrepaid.couponDiscount, 90);
+    assert.strictEqual(fnfPrepaid.appliedCouponCode, "FRIENDSNFAMILY");
+    assert.strictEqual(fnfPrepaid.promoDiscount, 0);
+    assert.strictEqual(fnfPrepaid.finalTotal, 600 - 90 + 60);
+
+    // Secret FRIENDSNFAMILY must NOT double-stack to 30% on orders >= ₹1,500
+    const fnfHigh = calculateCartPricing({
+      merchandiseSubtotal: 1600,
+      rawShipping: 0,
+      paymentMethod: "prepaid",
+      couponCode: "FRIENDSNFAMILY",
+    });
+    assert.strictEqual(fnfHigh.totalDiscount, 240); // single 15%, never 30%
+
+    // At ₹1,500: Auto 15% (₹225) beats WELCOME100 (₹100) — no stacking!
     const w100High = calculateCartPricing({
       merchandiseSubtotal: 1500,
       rawShipping: 0,
@@ -1367,19 +1395,43 @@ async function runTests() {
     });
     assert.strictEqual(w100High.promoDiscount, 225);
     assert.strictEqual(w100High.couponDiscount, 0);
+    assert.strictEqual(w100High.appliedCouponCode, null);
+    assert.ok(w100High.couponSupersededMessage);
 
-    // At ₹500: WELCOME100 applies cleanly (below auto 15% threshold)
-    const w100Mid = calculateCartPricing({
+    // At ₹500 on PREPAID: WELCOME100 applies cleanly without waiving ₹40 shipping
+    const w100Prepaid = calculateCartPricing({
       merchandiseSubtotal: 500,
       rawShipping: 40,
-      paymentMethod: "cod",
+      paymentMethod: "prepaid",
       couponCode: "WELCOME100",
     });
-    assert.strictEqual(w100Mid.couponDiscount, 100);
-    assert.strictEqual(w100Mid.appliedCouponCode, "WELCOME100");
-    assert.strictEqual(w100Mid.shippingDiscount, 40);
-    assert.strictEqual(w100Mid.codFee, 49);
-    assert.strictEqual(w100Mid.finalTotal, 449); // 500 - 100 + 0 + 49
+    assert.strictEqual(w100Prepaid.couponDiscount, 100);
+    assert.strictEqual(w100Prepaid.appliedCouponCode, "WELCOME100");
+    assert.strictEqual(w100Prepaid.shippingDiscount, 0);
+    assert.strictEqual(w100Prepaid.codFee, 0);
+    assert.strictEqual(w100Prepaid.finalTotal, 500 - 100 + 40);
+
+    // On COD (₹999): Zero promotional offers or coupon discounts apply — all offers are Prepaid-only!
+    const codNoOffers = calculateCartPricing({
+      merchandiseSubtotal: 999,
+      rawShipping: 60,
+      paymentMethod: "cod",
+      couponCode: "FRIENDSNFAMILY",
+    });
+    assert.strictEqual(codNoOffers.freeDeliveryEligible, false);
+    assert.strictEqual(codNoOffers.shippingDiscount, 0);
+    assert.strictEqual(codNoOffers.netShipping, 60);
+    assert.strictEqual(codNoOffers.freePlantEligible, false);
+    assert.strictEqual(codNoOffers.autoDiscountEligible, false);
+    assert.strictEqual(codNoOffers.promoDiscount, 0);
+    assert.strictEqual(codNoOffers.couponDiscount, 0);
+    assert.strictEqual(codNoOffers.appliedCouponCode, null);
+    assert.ok(
+      codNoOffers.couponSupersededMessage?.includes("Prepaid orders only"),
+      "COD must explain coupon applies to Prepaid orders only"
+    );
+    assert.strictEqual(codNoOffers.codFee, 49);
+    assert.strictEqual(codNoOffers.finalTotal, 999 + 60 + 49);
   });
 
   await test("PROMO-03: Free promotional plant awards 1 at ₹0 when configured/in stock and skips gracefully if OOS", async () => {
@@ -1430,7 +1482,7 @@ async function runTests() {
         "prepaid"
       );
       assert.strictEqual(oosRes.freePlant, null);
-      assert.strictEqual(oosRes.totalAmount, 1100);
+      assert.strictEqual(oosRes.totalAmount, 1160); // 1100 + 60 shippingCharge (Prepaid does not waive shipping)
     } finally {
       if (prevEnv === undefined) delete process.env.FREE_PLANT_PRODUCT_ID;
       else process.env.FREE_PLANT_PRODUCT_ID = prevEnv;
@@ -1880,6 +1932,194 @@ async function runTests() {
     assert.ok(
       reviewsUiSrc.includes("Verified Purchase"),
       "ProductReviews must display Verified Purchase badge"
+    );
+  });
+
+  console.log("\n15. Cancellation Reason, Google Auth, Product Tabs & Dark Mode Tests");
+
+  await test("CANCEL-01: AdminOrderService saves cancellationReason and includes it in customer cancellation email", async () => {
+    const ordersMap = new Map<string, any>([
+      [
+        "GGN801",
+        {
+          id: "GGN801",
+          status: "PENDING",
+          totalAmount: 799,
+          shippingAddress: "Kolkata 700001",
+          user: { name: "Neha Gupta", email: "neha@guest.gogreen.local" },
+          items: [{ price: 799, quantity: 1, product: { name: "Peace Lily" } }],
+        },
+      ],
+    ]);
+
+    const store: AdminOrderStore = {
+      async findOrderById(id) {
+        return ordersMap.get(id) || null;
+      },
+      async findOrdersByIds(ids) {
+        return ids.map((id) => ordersMap.get(id)).filter(Boolean);
+      },
+      async findOrderByAwbExcluding() {
+        return null;
+      },
+      async updateOrder(id, data) {
+        const cur = ordersMap.get(id);
+        const updated = { ...cur, ...data };
+        ordersMap.set(id, updated);
+        return updated;
+      },
+      async runInTransaction(fn) {
+        return fn(this);
+      },
+    };
+
+    const service = new AdminOrderService(store);
+    const reasonText = "Delivery location / pincode currently unserviceable — full refund initiated";
+    const result = await service.updateSingleOrder({
+      orderId: "GGN801",
+      status: "CANCELLED",
+      cancellationReason: `  ${reasonText}  `,
+    });
+
+    assert.strictEqual(result.order.status, "CANCELLED");
+    assert.strictEqual(result.order.cancellationReason, reasonText);
+
+    // Email includes explicit cancellation reason
+    const emailWithReason = generateOrderStatusUpdateEmail(
+      result.order,
+      "PENDING",
+      "CANCELLED"
+    );
+    assert.ok(emailWithReason.html.includes("Reason for Cancellation"));
+    assert.ok(emailWithReason.html.includes(reasonText));
+    assert.ok(emailWithReason.text.includes(reasonText));
+
+    // Email uses clean generic fallback when cancellationReason is blank/null
+    const emailFallback = generateOrderStatusUpdateEmail(
+      { ...result.order, cancellationReason: null },
+      "PENDING",
+      "CANCELLED"
+    );
+    assert.ok(emailFallback.html.includes("We were unable to fulfil your order at this time"));
+    assert.ok(emailFallback.text.includes("We were unable to fulfil your order at this time"));
+  });
+
+  await test("UI-01: Google OAuth, strict ProductTabs order, dark mode contrast, and complete GOGREEN10 removal", () => {
+    const authSrc = fs.readFileSync(path.join(process.cwd(), "src/lib/authOptions.ts"), "utf8");
+    const loginSrc = fs.readFileSync(path.join(process.cwd(), "src/app/login/page.tsx"), "utf8");
+    const registerSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/app/register/page.tsx"),
+      "utf8"
+    );
+    const tabsSrc = fs.readFileSync(path.join(process.cwd(), "components/ProductTabs.tsx"), "utf8");
+    const cssSrc = fs.readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
+    const sliderSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/FeaturedProductsSlider.tsx"),
+      "utf8"
+    );
+    const promosSrc = fs.readFileSync(path.join(process.cwd(), "src/lib/promotions.ts"), "utf8");
+    const cartSrc = fs.readFileSync(path.join(process.cwd(), "src/app/cart/page.tsx"), "utf8");
+
+    // 1. Google OAuth
+    assert.ok(
+      authSrc.includes("GOOGLE_CLIENT_ID") && authSrc.includes("GOOGLE_CLIENT_SECRET"),
+      "authOptions.ts must read GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET"
+    );
+    assert.ok(loginSrc.includes("Continue with Google"), "Login page must render Continue with Google");
+    assert.ok(
+      registerSrc.includes("Continue with Google"),
+      "Register page must render Continue with Google"
+    );
+
+    // 2. Strict ProductTabs ordering: Specification -> Delivery and Return -> Plant Care -> Disclaimer
+    assert.ok(
+      tabsSrc.includes('useState<TabKey>("specs")'),
+      "Specification must be the default active tab"
+    );
+    const idxSpecs = tabsSrc.indexOf('label: "Specification"');
+    const idxDelivery = tabsSrc.indexOf('label: "Delivery and Return"');
+    const idxCare = tabsSrc.indexOf('label: "Plant Care"');
+    const idxDisclaimer = tabsSrc.indexOf('label: "Disclaimer"');
+    assert.ok(
+      idxSpecs > -1 && idxSpecs < idxDelivery && idxDelivery < idxCare && idxCare < idxDisclaimer,
+      "ProductTabs must strictly follow Specification -> Delivery and Return -> Plant Care -> Disclaimer"
+    );
+
+    // 3. Dark mode contrast fix
+    assert.ok(
+      cssSrc.includes(".text-text-dark\\/75"),
+      "globals.css must include dark mode override for text-text-dark/75"
+    );
+    assert.ok(
+      cartSrc.includes("dark:text-emerald-100"),
+      "Cart promotion nudge box must have high-contrast dark mode text"
+    );
+
+    // 4. Complete GOGREEN10 removal
+    const retiredCode = "GOGREEN" + "10";
+    assert.ok(!sliderSrc.toUpperCase().includes(retiredCode), "Slider banner must not mention retired coupon");
+    assert.ok(!promosSrc.toUpperCase().includes(retiredCode), "promotions.ts must not accept retired coupon");
+    assert.ok(!cartSrc.toUpperCase().includes(retiredCode), "cart/page.tsx must not mention retired coupon");
+  });
+
+  await test("UX-01: Prepaid benefits on COD, secret FRIENDSNFAMILY hidden in UI, RootLayout LoginPromptModal, and Indian/Bengali testimonials", () => {
+    const cartSrc = fs.readFileSync(path.join(process.cwd(), "src/app/cart/page.tsx"), "utf8");
+    const layoutSrc = fs.readFileSync(path.join(process.cwd(), "src/app/layout.tsx"), "utf8");
+    const modalSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/LoginPromptModal.tsx"),
+      "utf8"
+    );
+
+    // Cart shows clean Prepaid Benefits when COD is chosen, without leaking secret FRIENDSNFAMILY code or promising free shipping
+    assert.ok(
+      cartSrc.includes("Prepaid Benefits Available"),
+      "Cart must display Prepaid Benefits Available when COD is selected"
+    );
+    assert.ok(
+      cartSrc.includes("Switch to Pay Online"),
+      "Cart COD upsell must include one-click Switch to Pay Online button"
+    );
+    assert.ok(
+      cartSrc.includes("+ Add More") && cartSrc.includes('href="/shop"'),
+      "Cart offer milestone cards must include an + Add More button linking to /shop"
+    );
+    assert.ok(
+      !cartSrc.toUpperCase().includes("FRIENDSNFAMILY"),
+      "Secret FRIENDSNFAMILY coupon must never be exposed in cart UI"
+    );
+    assert.ok(
+      !cartSrc.includes("Free (Prepaid Offer)"),
+      "Cart must not treat Prepaid as free shipping"
+    );
+
+    // Entry LoginPromptModal mounted directly in RootLayout
+    assert.ok(
+      layoutSrc.includes("<LoginPromptModal />"),
+      "LoginPromptModal must be mounted directly in RootLayout"
+    );
+    assert.ok(
+      modalSrc.includes("dismissedInCurrentVisit") &&
+        modalSrc.includes('"/login"') &&
+        modalSrc.includes('"/order-confirmation"'),
+      "LoginPromptModal must track SPA visit dismissal and skip auth/confirmation routes"
+    );
+
+    // Indian & Bengali mixed-positive testimonials (mix of 4★ and 5★)
+    assert.ok(CURATED_TESTIMONIALS.length >= 6, "Must have at least 6 curated testimonials");
+    const hasFourStar = CURATED_TESTIMONIALS.some((t) => t.rating === 4);
+    const hasFiveStar = CURATED_TESTIMONIALS.some((t) => t.rating === 5);
+    const hasBengaliKolkata = CURATED_TESTIMONIALS.some((t) => t.location.includes("Kolkata"));
+    assert.ok(hasFourStar && hasFiveStar, "Testimonials must be a realistic mix of 4★ and 5★ reviews");
+    assert.ok(hasBengaliKolkata, "Testimonials must include Bengali / Kolkata plant buyers");
+
+    // Admin order items photo zoom lightbox
+    const adminOrdersSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/admin/OrdersTable.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      adminOrdersSrc.includes("openImageZoom") && adminOrdersSrc.includes("Zoomed view of"),
+      "Admin OrdersTable must allow clicking ordered plant photos to open a zoomed lightbox view"
     );
   });
 

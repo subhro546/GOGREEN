@@ -17,6 +17,7 @@ export async function POST(req: Request) {
       targetStatus: body.targetStatus,
       orderIds: body.orderIds,
       shipments: body.shipments,
+      cancellationReason: body.cancellationReason,
       idempotencyKey: body.idempotencyKey,
     });
 

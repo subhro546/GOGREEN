@@ -229,6 +229,7 @@ export interface OrderNotificationData {
   razorpayOrderId?: string | null;
   shippingProvider?: string | null;
   awbNumber?: string | null;
+  cancellationReason?: string | null;
   guestPhone?: string | null;
   shippingAddress: string;
   user?: {
@@ -663,6 +664,26 @@ export function generateOrderStatusUpdateEmail(
     .join("");
 
   const formattedAddressHtml = escapeHtml(order.shippingAddress || "Not provided").replace(/\n/g, "<br>");
+  const isCancelledStatus = newStatus.trim().toUpperCase() === "CANCELLED";
+  const resolvedCancelReason = isCancelledStatus
+    ? (order.cancellationReason || "").trim() ||
+      "We were unable to fulfil your order at this time. Please contact our nursery support team if you need any assistance."
+    : "";
+  const cancellationHtml = isCancelledStatus
+    ? `
+              <div style="background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 12px; padding: 14px 18px; margin-bottom: 20px;">
+                <p style="margin: 0 0 6px 0; font-size: 13px; font-weight: 700; color: #991b1b;">
+                  Reason for Cancellation
+                </p>
+                <p style="margin: 0; font-size: 13px; color: #7f1d1d; line-height: 1.5;">
+                  ${escapeHtml(resolvedCancelReason)}
+                </p>
+              </div>
+      `
+    : "";
+  const cancellationText = isCancelledStatus
+    ? `REASON FOR CANCELLATION:\n${resolvedCancelReason}\n\n`
+    : "";
   const trackingUrl = getCourierTrackingUrl(order.shippingProvider, order.awbNumber);
   const trackingHtml =
     order.shippingProvider && order.awbNumber
@@ -729,6 +750,8 @@ export function generateOrderStatusUpdateEmail(
                   ${escapeHtml(currentStatusInfo.message)}
                 </p>
               </div>
+
+              ${cancellationHtml}
 
               <!-- Transition Badge -->
               <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f9fafb; border-radius: 12px; padding: 14px 18px; margin-bottom: 24px; font-size: 13px;">
@@ -805,7 +828,7 @@ Your order #${orderIdShort} has changed status from ${oldStatus} to ${newStatus}
 Status Details:
 ${currentStatusInfo.label} — ${currentStatusInfo.message}
 
-Order Total: ₹${grandTotal}
+${cancellationText}Order Total: ₹${grandTotal}
 
 ${items.length > 0 ? `ITEMS:\n${itemsListText}\n\n` : ""}${trackingText}DELIVERY ADDRESS:
 ${order.shippingAddress || "Not provided"}

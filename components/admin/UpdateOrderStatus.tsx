@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ORDER_STATUSES, validateStatusTransition } from "../../src/lib/orderWorkflow";
 import ShippingDetailsModal from "./ShippingDetailsModal";
+import CancelOrderModal from "./CancelOrderModal";
 
 interface UpdateOrderStatusProps {
   orderId: string;
@@ -12,6 +13,7 @@ interface UpdateOrderStatusProps {
   shippingProvider?: string | null;
   awbNumber?: string | null;
   onRequestShipmentModal?: (orderId: string) => void;
+  onRequestCancelModal?: (orderId: string) => void;
   onOrderUpdated?: (updatedOrder: Record<string, unknown>, message: string) => void;
   onError?: (message: string) => void;
 }
@@ -23,12 +25,14 @@ export default function UpdateOrderStatus({
   shippingProvider,
   awbNumber,
   onRequestShipmentModal,
+  onRequestCancelModal,
   onOrderUpdated,
   onError,
 }: UpdateOrderStatusProps) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [fallbackShipmentOpen, setFallbackShipmentOpen] = useState(false);
+  const [fallbackCancelOpen, setFallbackCancelOpen] = useState(false);
 
   const normalizedCurrent = currentStatus.toUpperCase();
   const isTerminal = normalizedCurrent === "DELIVERED" || normalizedCurrent === "CANCELLED";
@@ -49,6 +53,15 @@ export default function UpdateOrderStatus({
         onRequestShipmentModal(orderId);
       } else {
         setFallbackShipmentOpen(true);
+      }
+      return;
+    }
+
+    if (newStatus === "CANCELLED") {
+      if (onRequestCancelModal) {
+        onRequestCancelModal(orderId);
+      } else {
+        setFallbackCancelOpen(true);
       }
       return;
     }
@@ -112,6 +125,19 @@ export default function UpdateOrderStatus({
           initialProvider={shippingProvider}
           initialAwb={awbNumber}
           onClose={() => setFallbackShipmentOpen(false)}
+          onSuccess={(updatedOrder, msg) => {
+            if (onOrderUpdated) onOrderUpdated(updatedOrder, msg);
+            else router.refresh();
+          }}
+        />
+      )}
+
+      {!onRequestCancelModal && (
+        <CancelOrderModal
+          isOpen={fallbackCancelOpen}
+          orderId={orderId}
+          customerName={customerName}
+          onClose={() => setFallbackCancelOpen(false)}
           onSuccess={(updatedOrder, msg) => {
             if (onOrderUpdated) onOrderUpdated(updatedOrder, msg);
             else router.refresh();

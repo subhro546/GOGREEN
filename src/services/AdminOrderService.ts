@@ -113,6 +113,12 @@ export function clearBulkIdempotencyCacheForTests() {
   bulkIdempotencyCache.clear();
 }
 
+export function sanitizeCancellationReason(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().slice(0, 500);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 function pruneIdempotencyCache() {
   const now = Date.now();
   for (const [key, entry] of bulkIdempotencyCache.entries()) {
@@ -134,8 +140,9 @@ export class AdminOrderService {
     status?: unknown;
     shippingProvider?: unknown;
     awbNumber?: unknown;
+    cancellationReason?: unknown;
   }) {
-    const { orderId, status, shippingProvider, awbNumber } = params;
+    const { orderId, status, shippingProvider, awbNumber, cancellationReason } = params;
 
     if (!orderId || typeof orderId !== "string") {
       throw new AdminOrderError(400, "Order ID is required");
@@ -229,6 +236,10 @@ export class AdminOrderService {
       updateData.shippedAt = order.shippedAt || new Date();
     }
 
+    if (targetStatus === "CANCELLED") {
+      updateData.cancellationReason = sanitizeCancellationReason(cancellationReason);
+    }
+
     const updatedOrder = await this.store.updateOrder(order.id, updateData);
 
     try {
@@ -250,6 +261,7 @@ export class AdminOrderService {
     targetStatus?: unknown;
     orderIds: unknown;
     shipments?: Record<string, Partial<ShipmentInput>>;
+    cancellationReason?: unknown;
     idempotencyKey?: unknown;
   }): Promise<BulkOrderActionResult> {
     pruneIdempotencyCache();
@@ -366,6 +378,10 @@ export class AdminOrderService {
         const updateData: Record<string, any> = {
           status: resolvedTargetStatus,
         };
+
+        if (resolvedTargetStatus === "CANCELLED") {
+          updateData.cancellationReason = sanitizeCancellationReason(params.cancellationReason);
+        }
 
         let validatedProvider: string | undefined;
         let validatedAwb: string | undefined;

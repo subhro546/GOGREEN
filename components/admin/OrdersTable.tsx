@@ -12,9 +12,14 @@ import {
   FaTruck,
   FaExternalLinkAlt,
   FaEdit,
+  FaSearchPlus,
+  FaSearchMinus,
+  FaChevronLeft,
+  FaChevronRight,
 } from "react-icons/fa";
 import UpdateOrderStatus from "./UpdateOrderStatus";
 import ShippingDetailsModal from "./ShippingDetailsModal";
+import CancelOrderModal from "./CancelOrderModal";
 import { BulkConfirmModal, BulkShipmentModal } from "./BulkOrderModals";
 import CopyTrackingButton from "../CopyTrackingButton";
 import {
@@ -86,6 +91,7 @@ interface Order {
   shippingProvider?: string | null;
   awbNumber?: string | null;
   shippedAt?: string | null;
+  cancellationReason?: string | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItem[];
@@ -147,7 +153,63 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
   const [orders, setOrders] = useState<Order[]>(initialOrders);
   const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({});
   const [expandedProducts, setExpandedProducts] = useState<Record<string, boolean>>({});
+  const [zoomedProductMedia, setZoomedProductMedia] = useState<{
+    productName: string;
+    sku?: string | null;
+    images: string[];
+    activeIndex: number;
+    deepZoom: boolean;
+  } | null>(null);
   const [mounted, setMounted] = useState(false);
+
+  const openImageZoom = (
+    images: string[],
+    index: number,
+    productName: string,
+    sku?: string | null
+  ) => {
+    const validImages = images.length > 0 ? images : [];
+    if (validImages.length === 0) return;
+    setZoomedProductMedia({
+      productName,
+      sku,
+      images: validImages,
+      activeIndex: Math.min(Math.max(0, index), validImages.length - 1),
+      deepZoom: false,
+    });
+  };
+
+  useEffect(() => {
+    if (!zoomedProductMedia) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setZoomedProductMedia(null);
+      } else if (e.key === "ArrowRight" && zoomedProductMedia.images.length > 1) {
+        setZoomedProductMedia((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeIndex: (prev.activeIndex + 1) % prev.images.length,
+                deepZoom: false,
+              }
+            : null
+        );
+      } else if (e.key === "ArrowLeft" && zoomedProductMedia.images.length > 1) {
+        setZoomedProductMedia((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeIndex:
+                  (prev.activeIndex - 1 + prev.images.length) % prev.images.length,
+                deepZoom: false,
+              }
+            : null
+        );
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [zoomedProductMedia]);
 
   // Filter & Pagination states
   const [searchQuery, setSearchQuery] = useState("");
@@ -169,8 +231,9 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
   const [bulkResult, setBulkResult] = useState<BulkOrderActionResult | null>(null);
   const [invoiceErrors, setInvoiceErrors] = useState<{ orderId: string; reason: string }[]>([]);
 
-  // Single Shipment Modal state
+  // Single Shipment & Cancel Modal states
   const [shipmentModalOrder, setShipmentModalOrder] = useState<Order | null>(null);
+  const [cancelModalOrder, setCancelModalOrder] = useState<Order | null>(null);
 
   // Toast feedback
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -297,6 +360,10 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                 updated.shippedAt !== undefined
                   ? (updated.shippedAt as string | null)
                   : order.shippedAt,
+              cancellationReason:
+                updated.cancellationReason !== undefined
+                  ? (updated.cancellationReason as string | null)
+                  : order.cancellationReason,
               updatedAt:
                 typeof updated.updatedAt === "string" ? updated.updatedAt : new Date().toISOString(),
             }
@@ -309,6 +376,7 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
     action: "APPROVE" | "STATUS_UPDATE";
     targetStatus: OrderStatus;
     shipments?: Record<string, { shippingProvider: string; awbNumber: string }>;
+    cancellationReason?: string | null;
   }) => {
     if (bulkSubmitting || selectedIds.length === 0) return;
 
@@ -328,6 +396,7 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
           targetStatus: params.targetStatus,
           orderIds: selectedIds,
           shipments: params.shipments,
+          cancellationReason: params.cancellationReason,
           idempotencyKey,
         }),
       });
@@ -846,10 +915,11 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                       <UpdateOrderStatus
                         orderId={order.id}
                         currentStatus={order.status}
-                        customerName={order.user.name}
+                        customerName={order.customerName || order.user.name}
                         shippingProvider={order.shippingProvider}
                         awbNumber={order.awbNumber}
                         onRequestShipmentModal={() => setShipmentModalOrder(order)}
+                        onRequestCancelModal={() => setCancelModalOrder(order)}
                         onOrderUpdated={(updatedOrder, message) => {
                           mergeUpdatedOrder(updatedOrder);
                           showToast("success", message);
@@ -863,6 +933,18 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                 {/* Vertically Stacked Order details */}
                 {isExpanded && (
                   <div className="p-6 bg-brand-hero/10 border-t border-brand/5 space-y-6 text-sm">
+                    {/* Cancellation Reason Banner (shown on cancelled orders) */}
+                    {order.status.toUpperCase() === "CANCELLED" && (
+                      <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/50 space-y-1">
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-red-800 dark:text-red-300">
+                          Order Cancelled — Reason Recorded
+                        </p>
+                        <p className="text-xs sm:text-sm text-red-900 dark:text-red-200 leading-relaxed">
+                          {order.cancellationReason || "No specific cancellation reason was recorded."}
+                        </p>
+                      </div>
+                    )}
+
                     {/* Shipment & Tracking Info Section */}
                     {(order.shippingProvider || order.awbNumber || order.status.toUpperCase() === "SHIPPED") && (
                       <div className="space-y-3">
@@ -966,6 +1048,7 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                           const firstImg =
                             parsedImages[0] ||
                             "https://images.unsplash.com/photo-1502082553048-f009c37129b9?auto=format&fit=crop&w=500&q=80";
+                          const galleryImages = parsedImages.length > 0 ? parsedImages : [firstImg];
                           const isProductExpanded = !!expandedProducts[item.id];
 
                           return (
@@ -982,9 +1065,25 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                                 onClick={(e) => toggleProductExpand(item.id, e)}
                                 className="flex gap-4 p-4 items-center cursor-pointer hover:bg-brand-hero/25 transition-all select-none"
                               >
-                                <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 border border-brand/10 bg-white">
-                                  <img src={firstImg} alt={item.product.name} className="w-full h-full object-cover" />
-                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openImageZoom(galleryImages, 0, item.product.name, item.product.sku);
+                                  }}
+                                  aria-label={`Zoom image of ${item.product.name}`}
+                                  title="Click to view zoomed product photo"
+                                  className="group relative w-14 h-14 rounded-xl overflow-hidden shrink-0 border border-brand/15 bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-secondary cursor-zoom-in"
+                                >
+                                  <img
+                                    src={firstImg}
+                                    alt={item.product.name}
+                                    className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-110"
+                                  />
+                                  <span className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
+                                    <FaSearchPlus className="w-3.5 h-3.5 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                                  </span>
+                                </button>
 
                                 <div className="flex-1 min-w-0">
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1030,14 +1129,36 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                                     <p className="text-text-dark/70 leading-relaxed font-sans">{item.product.description}</p>
                                   </div>
 
-                                  {parsedImages.length > 1 && (
+                                  {parsedImages.length > 0 && (
                                     <div>
-                                      <h6 className="font-bold text-text-dark mb-1.5">Product Images ({parsedImages.length})</h6>
+                                      <h6 className="font-bold text-text-dark mb-1.5">
+                                        Product Photos ({parsedImages.length}) — Click any photo to zoom
+                                      </h6>
                                       <div className="flex gap-2 overflow-x-auto pb-1.5 scrollbar-thin">
                                         {parsedImages.map((imgUrl, i) => (
-                                          <div key={i} className="w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-brand/10 bg-white">
-                                            <img src={imgUrl} alt={`Product spec thumbnail ${i}`} className="w-full h-full object-cover" />
-                                          </div>
+                                          <button
+                                            key={i}
+                                            type="button"
+                                            onClick={() =>
+                                              openImageZoom(
+                                                parsedImages,
+                                                i,
+                                                item.product.name,
+                                                item.product.sku
+                                              )
+                                            }
+                                            aria-label={`Zoom ${item.product.name} photo ${i + 1}`}
+                                            className="group relative w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-brand/15 hover:border-brand-secondary bg-white cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-secondary"
+                                          >
+                                            <img
+                                              src={imgUrl}
+                                              alt={`${item.product.name} photo ${i + 1}`}
+                                              className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-110"
+                                            />
+                                            <span className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center">
+                                              <FaSearchPlus className="w-3.5 h-3.5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                                            </span>
+                                          </button>
                                         ))}
                                       </div>
                                     </div>
@@ -1251,6 +1372,18 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
         }}
       />
 
+      {/* Single Order Cancellation Modal */}
+      <CancelOrderModal
+        isOpen={!!cancelModalOrder}
+        orderId={cancelModalOrder?.id || ""}
+        customerName={cancelModalOrder?.customerName || cancelModalOrder?.user?.name}
+        onClose={() => setCancelModalOrder(null)}
+        onSuccess={(updatedOrder, message) => {
+          mergeUpdatedOrder(updatedOrder);
+          showToast("success", message);
+        }}
+      />
+
       {/* Bulk Approve / Status Update Confirmation Modal */}
       <BulkConfirmModal
         isOpen={bulkConfirmState.isOpen}
@@ -1259,10 +1392,11 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
         selectedOrders={selectedOrders}
         submitting={bulkSubmitting}
         onCancel={() => setBulkConfirmState((prev) => ({ ...prev, isOpen: false }))}
-        onConfirm={() =>
+        onConfirm={(cancellationReason) =>
           executeBulkAction({
             action: bulkConfirmState.action,
             targetStatus: bulkConfirmState.targetStatus,
+            cancellationReason,
           })
         }
       />
@@ -1281,6 +1415,159 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
           })
         }
       />
+
+      {/* Ordered Plant Photo Zoom Lightbox Modal */}
+      {zoomedProductMedia && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Zoomed view of ${zoomedProductMedia.productName}`}
+          className="fixed inset-0 z-[9999] bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 sm:p-6"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setZoomedProductMedia(null);
+          }}
+        >
+          {/* Top Header Bar */}
+          <div className="w-full max-w-4xl flex items-center justify-between gap-3 mb-3 text-white">
+            <div className="min-w-0">
+              <h4 className="font-bold text-sm sm:text-base truncate">
+                {zoomedProductMedia.productName}
+              </h4>
+              <p className="text-xs text-white/70 font-mono">
+                {zoomedProductMedia.sku ? `SKU: ${zoomedProductMedia.sku}` : "Ordered Product"}
+                {zoomedProductMedia.images.length > 1
+                  ? ` · Photo ${zoomedProductMedia.activeIndex + 1} of ${zoomedProductMedia.images.length}`
+                  : ""}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setZoomedProductMedia((prev) =>
+                    prev ? { ...prev, deepZoom: !prev.deepZoom } : null
+                  )
+                }
+                aria-label={zoomedProductMedia.deepZoom ? "Zoom out" : "Zoom in closer"}
+                className="px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              >
+                {zoomedProductMedia.deepZoom ? (
+                  <>
+                    <FaSearchMinus className="w-3.5 h-3.5" />
+                    <span>Fit</span>
+                  </>
+                ) : (
+                  <>
+                    <FaSearchPlus className="w-3.5 h-3.5" />
+                    <span>2× Zoom</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoomedProductMedia(null)}
+                aria-label="Close zoomed image"
+                className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+              >
+                <FaTimes className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Main Zoomed Image Viewport */}
+          <div
+            className="relative w-full max-w-4xl max-h-[75vh] bg-black/40 border border-white/15 rounded-2xl overflow-auto flex items-center justify-center p-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={zoomedProductMedia.images[zoomedProductMedia.activeIndex]}
+              alt={zoomedProductMedia.productName}
+              onClick={() =>
+                setZoomedProductMedia((prev) =>
+                  prev ? { ...prev, deepZoom: !prev.deepZoom } : null
+                )
+              }
+              className={`transition-transform duration-200 rounded-xl select-none ${
+                zoomedProductMedia.deepZoom
+                  ? "scale-150 sm:scale-[1.85] origin-center cursor-zoom-out my-20"
+                  : "max-h-[70vh] w-auto max-w-full object-contain cursor-zoom-in"
+              }`}
+            />
+
+            {zoomedProductMedia.images.length > 1 && !zoomedProductMedia.deepZoom && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setZoomedProductMedia((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            activeIndex:
+                              (prev.activeIndex - 1 + prev.images.length) % prev.images.length,
+                            deepZoom: false,
+                          }
+                        : null
+                    )
+                  }
+                  aria-label="Previous product photo"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/20 transition-colors"
+                >
+                  <FaChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setZoomedProductMedia((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            activeIndex: (prev.activeIndex + 1) % prev.images.length,
+                            deepZoom: false,
+                          }
+                        : null
+                    )
+                  }
+                  aria-label="Next product photo"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/20 transition-colors"
+                >
+                  <FaChevronRight className="w-4 h-4" />
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Thumbnail Strip for Multi-Image Plants */}
+          {zoomedProductMedia.images.length > 1 && (
+            <div className="mt-3 flex items-center gap-2 overflow-x-auto max-w-4xl py-1 px-2">
+              {zoomedProductMedia.images.map((thumbUrl, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() =>
+                    setZoomedProductMedia((prev) =>
+                      prev ? { ...prev, activeIndex: idx, deepZoom: false } : null
+                    )
+                  }
+                  aria-label={`View photo ${idx + 1}`}
+                  className={`w-14 h-14 rounded-xl overflow-hidden shrink-0 border-2 transition-all ${
+                    idx === zoomedProductMedia.activeIndex
+                      ? "border-emerald-400 scale-105"
+                      : "border-white/20 opacity-65 hover:opacity-100"
+                  }`}
+                >
+                  <img
+                    src={thumbUrl}
+                    alt={`${zoomedProductMedia.productName} thumbnail ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

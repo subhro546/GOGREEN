@@ -14,11 +14,11 @@ import { saveOrderConfirmationContext } from "../../lib/orderConfirmationSession
 import {
   AUTO_DISCOUNT_THRESHOLD,
   calculateCartPricing,
-  FREE_DELIVERY_THRESHOLD,
+  COD_FEE_AMOUNT,
   FREE_PLANT_THRESHOLD,
+  MAX_COD_ORDER_AMOUNT,
 } from "../../lib/promotions";
 
-const COD_THRESHOLD = 1000;
 const MIN_PREPAID_ORDER = 449;
 const MIN_COD_ORDER = 349;
 const CHECKOUT_DRAFT_STORAGE_KEY = "gogreen_checkout_draft";
@@ -84,8 +84,8 @@ export default function CartPage() {
 
   const nonCodItems = items.filter((item) => item.sellWithCod === false);
   const hasNonCodItems = nonCodItems.length > 0;
-  const isUnderCodThreshold = totalPrice < COD_THRESHOLD;
-  const isCODEligible = isUnderCodThreshold && !hasNonCodItems;
+  const isWithinCodCap = totalPrice <= MAX_COD_ORDER_AMOUNT;
+  const isCODEligible = isWithinCodCap && !hasNonCodItems;
   const isNewAddress = selectedAddressId === "new" || savedAddresses.length === 0;
   const rawTotalShipping = items.reduce((sum, item) => sum + (item.shippingCharge ?? 0) * item.quantity, 0);
 
@@ -96,9 +96,18 @@ export default function CartPage() {
     couponCode: appliedCoupon,
   });
 
+  // Always compute what the customer gets if they choose Prepaid so we can show exact savings on COD
+  const prepaidPreview = calculateCartPricing({
+    merchandiseSubtotal: totalPrice,
+    rawShipping: rawTotalShipping,
+    paymentMethod: "prepaid",
+    couponCode: appliedCoupon,
+  });
+
   const discount = pricing.totalDiscount;
   const totalShipping = pricing.netShipping;
   const finalTotal = pricing.finalTotal;
+  const prepaidSavings = Math.max(0, finalTotal - prepaidPreview.finalTotal);
   const minPurchaseLimit = paymentMethod === "cod" ? MIN_COD_ORDER : MIN_PREPAID_ORDER;
   const isMinLimitSatisfied = totalPrice >= minPurchaseLimit;
 
@@ -120,7 +129,7 @@ export default function CartPage() {
     const preview = calculateCartPricing({
       merchandiseSubtotal: totalPrice,
       rawShipping: rawTotalShipping,
-      paymentMethod,
+      paymentMethod: "prepaid",
       couponCode: code,
     });
 
@@ -591,8 +600,8 @@ export default function CartPage() {
 
                 {/* Free Promotional Plant Row (Locked at ₹0, qty 1) */}
                 {showAwardedFreePlant && freePlantProduct && (
-                  <div className="flex items-center gap-3 bg-emerald-50 p-3 sm:p-5 rounded-2xl shadow-sm border-2 border-emerald-200">
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 bg-white rounded-xl overflow-hidden shrink-0 border border-emerald-200">
+                  <div className="flex items-center gap-3 bg-emerald-50 dark:bg-emerald-950/50 p-3 sm:p-5 rounded-2xl shadow-sm border-2 border-emerald-200 dark:border-emerald-800">
+                    <div className="w-16 h-16 sm:w-20 sm:h-20 bg-white dark:bg-[#0b130e] rounded-xl overflow-hidden shrink-0 border border-emerald-200 dark:border-emerald-800">
                       {freePlantProduct.image ? (
                         <img
                           src={freePlantProduct.image}
@@ -607,23 +616,39 @@ export default function CartPage() {
                       <span className="inline-block px-2 py-0.5 text-[10px] font-black rounded-full bg-emerald-600 text-white uppercase tracking-wider mb-1">
                         FREE GIFT • Orders ≥ ₹{FREE_PLANT_THRESHOLD}
                       </span>
-                      <h3 className="text-sm font-bold text-emerald-900 truncate">
+                      <h3 className="text-sm font-bold text-emerald-900 dark:text-emerald-100 truncate">
                         {freePlantProduct.name}
                       </h3>
-                      <p className="text-[11px] text-emerald-700 font-semibold">
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
                         Promotional free plant (1 per qualifying order)
                       </p>
                     </div>
                     <div className="text-right shrink-0">
-                      <span className="text-sm font-black text-emerald-700">₹0.00</span>
-                      <p className="text-[10px] text-emerald-700/70 font-semibold">Qty: 1</p>
+                      <span className="text-sm font-black text-emerald-700 dark:text-emerald-300">₹0.00</span>
+                      <p className="text-[10px] text-emerald-700/70 dark:text-emerald-300/80 font-semibold">Qty: 1</p>
                     </div>
                   </div>
                 )}
 
+                {paymentMethod === "cod" && prepaidPreview.freePlantEligible && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 text-xs text-emerald-950 dark:text-emerald-100 flex items-center justify-between gap-3">
+                    <span>
+                      Switch to <strong>Pay Online</strong> to include a complimentary promotional plant
+                      {freePlantProduct ? ` (${freePlantProduct.name})` : ""} on orders of ₹{FREE_PLANT_THRESHOLD}+.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod("prepaid")}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-brand-secondary text-white font-semibold hover:bg-brand-topbar transition-colors"
+                    >
+                      Pay Online
+                    </button>
+                  </div>
+                )}
+
                 {pricing.freePlantEligible && !showAwardedFreePlant && (
-                  <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium">
-                    🎁 Your order qualifies for the free plant offer (≥ ₹{FREE_PLANT_THRESHOLD}), but the promotional gift plant is currently{" "}
+                  <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 font-medium">
+                    Your prepaid order qualifies for the complimentary plant offer (₹{FREE_PLANT_THRESHOLD}+), though the promotional gift plant is currently{" "}
                     {freePlantInfo.configured ? "out of stock" : "being assigned by our nursery team"}. No extra charge has been added.
                   </div>
                 )}
@@ -631,13 +656,21 @@ export default function CartPage() {
 
               {/* ── Order Summary Panel ── */}
               <div className="lg:col-span-1" ref={checkoutPanelRef}>
-                <div className="bg-white p-6 rounded-3xl shadow-xl border border-brand/5 sticky top-28 space-y-6">
-                  <h3 className="text-xl font-bold text-brand-secondary">Order Summary</h3>
+                <div className="bg-white dark:bg-[#0b130e] p-6 rounded-3xl shadow-xl border border-brand/5 dark:border-emerald-900/50 sticky top-28 space-y-6">
+                  <h3 className="text-xl font-bold text-brand-secondary dark:text-emerald-300">Order Summary</h3>
 
                   {/* Price breakdown */}
-                  <div className="space-y-2 text-sm text-text-dark/80">
-                    <div className="flex justify-between"><span>Subtotal</span><span className="font-semibold text-text-dark">₹{totalPrice.toFixed(2)}</span></div>
-                    <div className="flex justify-between"><span>Shipping</span><span className="font-semibold text-green-600">Free</span></div>
+                  <div className="space-y-2 text-sm text-text-dark/80 dark:text-gray-200">
+                    <div className="flex justify-between">
+                      <span>Subtotal</span>
+                      <span className="font-semibold text-text-dark dark:text-white">₹{totalPrice.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Shipping</span>
+                      <span className={`font-semibold ${totalShipping === 0 ? "text-green-600 dark:text-emerald-400" : "text-text-dark dark:text-white"}`}>
+                        {totalShipping > 0 ? `₹${totalShipping.toFixed(2)}` : "Free"}
+                      </span>
+                    </div>
                   </div>
 
                   {/* ── Shipping Address ── */}
@@ -688,61 +721,208 @@ export default function CartPage() {
                   </div>
 
                   {/* ── Payment Method ── */}
-                  <div className="border-t border-brand/10 pt-5">
-                    <p className="text-sm font-bold text-text-dark mb-3">Payment Method</p>
+                  <div className="border-t border-brand/10 dark:border-emerald-900/40 pt-5">
+                    <div className="flex items-center justify-between mb-3">
+                      <p className="text-sm font-bold text-text-dark dark:text-white">Payment Method</p>
+                      <span className="text-[11px] font-medium text-text-dark/50 dark:text-gray-400">
+                        Offers apply on Prepaid
+                      </span>
+                    </div>
+
                     {isCODEligible ? (
-                      <div className="space-y-2">
-                        <label className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all text-sm ${paymentMethod === "prepaid" ? "border-brand-secondary bg-brand-hero/20" : "border-text-dark/10 hover:bg-brand-hero/10"}`}>
-                          <input type="radio" name="payment" checked={paymentMethod === "prepaid"} onChange={() => setPaymentMethod("prepaid")} className="w-4 h-4" />
-                          <div>
-                            <p className="font-bold text-text-dark">Pay Online</p>
-                            <p className="text-xs text-text-dark/50">UPI, Cards, Net Banking (Min. order ₹{MIN_PREPAID_ORDER})</p>
+                      <div className="space-y-2.5">
+                        <label
+                          className={`flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-all text-sm ${
+                            paymentMethod === "prepaid"
+                              ? "border-brand-secondary bg-emerald-50/50 dark:bg-emerald-950/35 ring-1 ring-brand-secondary/30"
+                              : "border-gray-200 dark:border-gray-800 hover:border-brand-secondary/40"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="payment"
+                            checked={paymentMethod === "prepaid"}
+                            onChange={() => setPaymentMethod("prepaid")}
+                            className="mt-0.5 w-4 h-4 accent-brand-secondary"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-semibold text-text-dark dark:text-white">Pay Online</p>
+                              <span className="px-2 py-0.5 text-[10px] font-semibold tracking-wide rounded-md bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200">
+                                Offers Eligible
+                              </span>
+                            </div>
+                            <p className="text-xs text-text-dark/55 dark:text-gray-400 mt-0.5">
+                              UPI, Cards &amp; Net Banking · Min. order ₹{MIN_PREPAID_ORDER}
+                            </p>
                           </div>
                         </label>
-                        <label className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all text-sm ${paymentMethod === "cod" ? "border-brand-secondary bg-brand-hero/20" : "border-text-dark/10 hover:bg-brand-hero/10"}`}>
-                          <input type="radio" name="payment" checked={paymentMethod === "cod"} onChange={() => setPaymentMethod("cod")} className="w-4 h-4" />
-                          <div>
-                            <p className="font-bold text-text-dark">Cash on Delivery</p>
-                            <p className="text-xs text-text-dark/50">Pay ₹{finalTotal.toFixed(2)} at your door (includes shipping and ₹49.00 fee • Min. order ₹{MIN_COD_ORDER})</p>
+
+                        <label
+                          className={`flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-all text-sm ${
+                            paymentMethod === "cod"
+                              ? "border-brand-secondary bg-emerald-50/50 dark:bg-emerald-950/35 ring-1 ring-brand-secondary/30"
+                              : "border-gray-200 dark:border-gray-800 hover:border-brand-secondary/40"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="payment"
+                            checked={paymentMethod === "cod"}
+                            onChange={() => setPaymentMethod("cod")}
+                            className="mt-0.5 w-4 h-4 accent-brand-secondary"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-semibold text-text-dark dark:text-white">Cash on Delivery</p>
+                              <span className="px-2 py-0.5 text-[10px] font-medium rounded-md bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+                                ₹{MIN_COD_ORDER}–₹{MAX_COD_ORDER_AMOUNT}
+                              </span>
+                            </div>
+                            <p className="text-xs text-text-dark/55 dark:text-gray-400 mt-0.5">
+                              Pay ₹{finalTotal.toFixed(2)} on delivery · +₹{COD_FEE_AMOUNT} COD fee · No promo offers
+                            </p>
                           </div>
                         </label>
-                        <p className="text-xs text-amber-600 bg-amber-50 px-3 py-2 rounded-lg">💡 Min. order ₹{MIN_COD_ORDER} for COD (under ₹{COD_THRESHOLD}) | ₹{MIN_PREPAID_ORDER} for Prepaid</p>
+
+                        {/* ── Prepaid Benefits Comparison when COD is selected ── */}
+                        {paymentMethod === "cod" && (
+                          <div className="p-4 rounded-2xl bg-emerald-50/55 dark:bg-[#0f1d15] border border-emerald-200/80 dark:border-emerald-800/60 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-bold text-emerald-950 dark:text-emerald-200 tracking-wide">
+                                Prepaid Benefits Available
+                              </p>
+                              {totalPrice >= MIN_PREPAID_ORDER && prepaidSavings > 0 && (
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold">
+                                  Save ₹{prepaidSavings.toFixed(2)}
+                                </span>
+                              )}
+                            </div>
+
+                            <ul className="space-y-1.5 text-xs text-text-dark/80 dark:text-gray-200">
+                              <li className="flex items-start gap-2">
+                                <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
+                                <span>
+                                  Save the <strong className="font-semibold text-text-dark dark:text-white">₹{COD_FEE_AMOUNT} COD handling fee</strong>
+                                </span>
+                              </li>
+                              <li className="flex items-start gap-2">
+                                <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
+                                <span>
+                                  {prepaidPreview.freePlantEligible ? (
+                                    <>
+                                      <strong className="font-semibold text-emerald-800 dark:text-emerald-300">
+                                        Complimentary gift plant unlocked
+                                      </strong>
+                                      {freePlantProduct ? ` (${freePlantProduct.name})` : ""}
+                                    </>
+                                  ) : (
+                                    <>
+                                      Add <strong className="font-semibold text-text-dark dark:text-white">₹{(FREE_PLANT_THRESHOLD - totalPrice).toFixed(2)}</strong> more on Prepaid for a complimentary plant (₹{FREE_PLANT_THRESHOLD}+)
+                                    </>
+                                  )}
+                                </span>
+                              </li>
+                              <li className="flex items-start gap-2">
+                                <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
+                                <span>
+                                  Automatic <strong className="font-semibold text-text-dark dark:text-white">15% discount</strong> on Prepaid orders of ₹{AUTO_DISCOUNT_THRESHOLD}+
+                                </span>
+                              </li>
+                              {prepaidPreview.couponDiscount > 0 && prepaidPreview.appliedCouponCode && (
+                                <li className="flex items-start gap-2">
+                                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
+                                  <span>
+                                    Redeem <strong className="font-semibold text-emerald-800 dark:text-emerald-300">₹{prepaidPreview.couponDiscount.toFixed(2)} off</strong> with code {prepaidPreview.appliedCouponCode}
+                                  </span>
+                                </li>
+                              )}
+                            </ul>
+
+                            {totalPrice >= MIN_PREPAID_ORDER ? (
+                              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setPaymentMethod("prepaid")}
+                                  className="flex-1 py-2.5 px-3 rounded-xl bg-brand-secondary hover:bg-brand-topbar text-white text-xs font-semibold transition-colors"
+                                >
+                                  Switch to Pay Online{prepaidSavings > 0 ? ` · Save ₹${prepaidSavings.toFixed(2)}` : ""}
+                                </button>
+                                {(!prepaidPreview.freePlantEligible || !prepaidPreview.autoDiscountEligible) && (
+                                  <Link
+                                    href="/shop"
+                                    className="py-2.5 px-3.5 rounded-xl bg-white dark:bg-[#14261b] border border-emerald-300 dark:border-emerald-700/80 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/40 text-xs font-semibold text-center transition-colors shrink-0"
+                                  >
+                                    + Add More
+                                  </Link>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="pt-2 border-t border-emerald-200/60 dark:border-emerald-800/50 flex items-center justify-between gap-3">
+                                <p className="text-[11px] text-text-dark/70 dark:text-gray-300">
+                                  Add <strong className="font-semibold text-text-dark dark:text-white">₹{(MIN_PREPAID_ORDER - totalPrice).toFixed(2)}</strong> more to pay online (min. ₹{MIN_PREPAID_ORDER}).
+                                </p>
+                                <Link
+                                  href="/shop"
+                                  className="py-1.5 px-3 rounded-lg bg-brand-secondary hover:bg-brand-topbar text-white text-xs font-semibold transition-colors shrink-0"
+                                >
+                                  + Add More
+                                </Link>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ) : (
-                      <div className="p-3.5 rounded-xl border border-brand-secondary bg-brand-hero/20 text-sm">
-                        <p className="font-bold text-text-dark">Pay Online (Prepaid Only)</p>
-                        <p className="text-xs text-text-dark/50 mt-0.5">UPI, Cards, Net Banking via Razorpay (Min. order ₹{MIN_PREPAID_ORDER})</p>
-                        {hasNonCodItems ? (
-                          <p className="text-xs text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-lg border border-amber-200 mt-2 font-medium">
-                            ⚠️ Cash on Delivery is disabled because {nonCodItems.map((i) => `"${i.name}"`).join(", ")} {nonCodItems.length > 1 ? "are" : "is"} marked as Prepaid Only.
-                          </p>
-                        ) : (
-                          <p className="text-xs text-text-dark/50 mt-1">
-                            💡 COD is available only for orders under ₹{COD_THRESHOLD}.
-                          </p>
-                        )}
+                      <div className="p-4 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-[#0f1d15] space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-semibold text-text-dark dark:text-white">Pay Online</p>
+                            <p className="text-xs text-text-dark/55 dark:text-gray-400 mt-0.5">
+                              UPI, Cards &amp; Net Banking via Razorpay
+                            </p>
+                          </div>
+                          <span className="px-2.5 py-1 text-[10px] font-semibold tracking-wide rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 shrink-0">
+                            Prepaid Only
+                          </span>
+                        </div>
+                        <div className="pt-2 border-t border-emerald-200/60 dark:border-emerald-800/50 text-xs text-text-dark/65 dark:text-gray-300">
+                          {hasNonCodItems ? (
+                            <p>
+                              Cash on Delivery is unavailable for{" "}
+                              <span className="font-medium text-text-dark dark:text-white">
+                                {nonCodItems.map((i) => i.name).join(", ")}
+                              </span>
+                              .
+                            </p>
+                          ) : (
+                            <p>
+                              Cash on Delivery is available on orders up to ₹{MAX_COD_ORDER_AMOUNT}. All prepaid discounts and gift offers are active on this order.
+                            </p>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
 
                   {/* ── Promo Code Card ── */}
-                  <div className="bg-brand-hero/40 p-4 rounded-2xl border border-brand/5 space-y-2 mb-4">
-                    <label className="block text-xs font-bold text-brand-secondary uppercase tracking-wider">
+                  <div className="bg-brand-hero/40 dark:bg-[#121c16] p-4 rounded-2xl border border-brand/5 dark:border-emerald-900/50 space-y-2 mb-4">
+                    <label className="block text-xs font-bold text-brand-secondary dark:text-emerald-300 uppercase tracking-wider">
                       Promo / Coupon Code
                     </label>
                     <div className="flex gap-2">
                       <input
                         type="text"
-                        placeholder="e.g. GOGREEN10"
+                        placeholder="Enter coupon code"
                         value={couponCode}
                         onChange={(e) => setCouponCode(e.target.value)}
                         disabled={!!appliedCoupon}
-                        className="flex-1 px-3 py-2 rounded-xl border border-text-dark/15 focus:outline-none focus:ring-2 focus:ring-brand-secondary text-sm bg-white uppercase disabled:bg-gray-100 disabled:cursor-not-allowed"
+                        className="flex-1 px-3 py-2 rounded-xl border border-text-dark/15 dark:border-gray-700 focus:outline-none focus:ring-2 focus:ring-brand-secondary text-sm bg-white dark:bg-[#0b130e] text-text-dark dark:text-white uppercase disabled:bg-gray-100 dark:disabled:bg-gray-900 disabled:cursor-not-allowed"
                       />
                       {appliedCoupon ? (
                         <button
                           onClick={handleRemoveCoupon}
-                          className="px-4 py-2 bg-red-100 text-red-700 hover:bg-red-200 text-xs font-bold rounded-xl transition-colors"
+                          className="px-4 py-2 bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 hover:bg-red-200 dark:hover:bg-red-900/60 text-xs font-bold rounded-xl transition-colors"
                         >
                           Remove
                         </button>
@@ -756,121 +936,125 @@ export default function CartPage() {
                       )}
                     </div>
                     {couponError && (
-                      <p className="text-[11px] text-red-600 font-semibold">{couponError}</p>
+                      <p className="text-[11px] text-red-600 dark:text-red-400 font-medium">{couponError}</p>
                     )}
                     {appliedCoupon && pricing.couponSupersededMessage && (
-                      <p className="text-[11px] text-amber-700 font-semibold">
-                        ℹ️ {pricing.couponSupersededMessage}
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium">
+                        {pricing.couponSupersededMessage}
                       </p>
                     )}
                     {appliedCoupon && !pricing.couponSupersededMessage && pricing.appliedCouponCode && (
-                      <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
-                        <span>🎉</span> Coupon {pricing.appliedCouponCode} applied successfully!
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
+                        Coupon {pricing.appliedCouponCode} applied (-₹{pricing.couponDiscount.toFixed(2)})
                       </p>
                     )}
                   </div>
 
                   {/* ── Total + CTA ── */}
-                  <div className="border-t border-brand/10 pt-5 space-y-2">
-                    {/* Offer progress hints */}
-                    {(!pricing.freeDeliveryEligible ||
-                      !pricing.freePlantEligible ||
-                      !pricing.autoDiscountEligible) && (
-                      <div className="p-3 rounded-xl bg-brand-hero/50 border border-brand/10 text-[11px] text-text-dark/75 space-y-1 mb-2">
-                        {!pricing.freeDeliveryEligible && (
-                          <p>
-                            🚚 Add <strong>₹{(FREE_DELIVERY_THRESHOLD - totalPrice).toFixed(2)}</strong> more for <strong>Free Delivery</strong>
+                  <div className="border-t border-brand/10 dark:border-emerald-900/40 pt-5 space-y-2">
+                    {/* Prepaid offer milestones (minimal, no emojis, with Add More CTA) */}
+                    {paymentMethod === "prepaid" &&
+                      (!pricing.freePlantEligible || !pricing.autoDiscountEligible) && (
+                      <div className="p-3.5 rounded-2xl bg-emerald-50/60 dark:bg-[#0f1d15] border border-emerald-200/70 dark:border-emerald-800/50 text-xs text-emerald-950 dark:text-emerald-100 space-y-2 mb-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-semibold text-emerald-900 dark:text-emerald-300 text-[11px] uppercase tracking-wider">
+                            Prepaid Milestones
                           </p>
-                        )}
-                        {!pricing.freePlantEligible && (
-                          <p>
-                            🪴 Add <strong>₹{(FREE_PLANT_THRESHOLD - totalPrice).toFixed(2)}</strong> more for <strong>One Free Plant</strong>
-                          </p>
-                        )}
-                        {!pricing.autoDiscountEligible && (
-                          <p>
-                            🌿 Add <strong>₹{(AUTO_DISCOUNT_THRESHOLD - totalPrice).toFixed(2)}</strong> more for <strong>15% OFF automatically</strong>
-                          </p>
-                        )}
+                          <Link
+                            href="/shop"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-secondary hover:bg-brand-topbar text-white text-[11px] font-semibold transition-colors shrink-0"
+                          >
+                            + Add More
+                          </Link>
+                        </div>
+                        <div className="space-y-1.5">
+                          {!pricing.freePlantEligible && (
+                            <p className="flex items-start gap-2">
+                              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
+                              <span>
+                                Add <strong className="font-semibold text-emerald-800 dark:text-emerald-300">₹{(FREE_PLANT_THRESHOLD - totalPrice).toFixed(2)}</strong> more for a complimentary plant (₹{FREE_PLANT_THRESHOLD}+)
+                              </span>
+                            </p>
+                          )}
+                          {!pricing.autoDiscountEligible && (
+                            <p className="flex items-start gap-2">
+                              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
+                              <span>
+                                Add <strong className="font-semibold text-emerald-800 dark:text-emerald-300">₹{(AUTO_DISCOUNT_THRESHOLD - totalPrice).toFixed(2)}</strong> more for an automatic 15% discount (₹{AUTO_DISCOUNT_THRESHOLD}+)
+                              </span>
+                            </p>
+                          )}
+                        </div>
                       </div>
                     )}
 
-                    <div className="flex justify-between items-center text-sm text-text-dark/70">
+                    <div className="flex justify-between items-center text-sm text-text-dark/70 dark:text-gray-200">
                       <span>Subtotal</span>
                       <span>₹{pricing.subtotalAmount.toFixed(2)}</span>
                     </div>
                     {pricing.promoDiscount > 0 && (
-                      <div className="flex justify-between items-center text-sm text-emerald-700 font-semibold bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-100/50">
-                        <span>Auto Promo (15% OFF ≥ ₹{AUTO_DISCOUNT_THRESHOLD})</span>
+                      <div className="flex justify-between items-center text-sm text-emerald-800 dark:text-emerald-200 font-semibold bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 rounded-lg border border-emerald-200/60 dark:border-emerald-800/60">
+                        <span>Prepaid Offer (15% off)</span>
                         <span>- ₹{pricing.promoDiscount.toFixed(2)}</span>
                       </div>
                     )}
                     {pricing.couponDiscount > 0 && pricing.appliedCouponCode && (
-                      <div className="flex justify-between items-center text-sm text-emerald-700 font-semibold bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-100/50">
-                        <span>Coupon Discount ({pricing.appliedCouponCode})</span>
+                      <div className="flex justify-between items-center text-sm text-emerald-800 dark:text-emerald-200 font-semibold bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 rounded-lg border border-emerald-200/60 dark:border-emerald-800/60">
+                        <span>Coupon ({pricing.appliedCouponCode})</span>
                         <span>- ₹{pricing.couponDiscount.toFixed(2)}</span>
                       </div>
                     )}
-                    <div className="flex justify-between items-center text-sm text-text-dark/70">
+                    <div className="flex justify-between items-center text-sm text-text-dark/70 dark:text-gray-200">
                       <span>Shipping Charges</span>
-                      <span>
-                        {pricing.freeDeliveryEligible && pricing.shippingAmount > 0 ? (
-                          <span className="flex items-center gap-1.5">
-                            <span className="line-through text-text-dark/40">₹{pricing.shippingAmount.toFixed(2)}</span>
-                            <span className="font-bold text-emerald-700">Free</span>
-                          </span>
-                        ) : totalShipping > 0 ? (
-                          `₹${totalShipping.toFixed(2)}`
-                        ) : (
-                          "Free"
-                        )}
-                      </span>
+                      <span>{totalShipping > 0 ? `₹${totalShipping.toFixed(2)}` : "Free"}</span>
                     </div>
-                    {pricing.shippingDiscount > 0 && (
-                      <div className="flex justify-between items-center text-xs text-emerald-700 font-semibold bg-emerald-50 px-3 py-1 rounded-lg border border-emerald-100/50">
-                        <span>Shipping Discount (Free ≥ ₹{FREE_DELIVERY_THRESHOLD})</span>
-                        <span>- ₹{pricing.shippingDiscount.toFixed(2)}</span>
-                      </div>
-                    )}
                     {showAwardedFreePlant && freePlantProduct && (
-                      <div className="flex justify-between items-center text-xs text-emerald-700 font-bold bg-emerald-50 px-3 py-1 rounded-lg border border-emerald-100/50">
-                        <span className="truncate pr-2">Free Plant: {freePlantProduct.name}</span>
+                      <div className="flex justify-between items-center text-xs text-emerald-800 dark:text-emerald-200 font-semibold bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1 rounded-lg border border-emerald-200/60 dark:border-emerald-800/60">
+                        <span className="truncate pr-2">Complimentary Plant: {freePlantProduct.name}</span>
                         <span className="shrink-0">FREE</span>
                       </div>
                     )}
                     {paymentMethod === "cod" && (
-                      <div className="flex justify-between items-center text-xs text-amber-700 font-bold bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-100/50">
+                      <div className="flex justify-between items-center text-xs text-amber-800 dark:text-amber-200 font-semibold bg-amber-50 dark:bg-amber-950/45 px-3 py-1.5 rounded-lg border border-amber-200/60 dark:border-amber-800/60">
                         <span>Cash on Delivery Fee</span>
-                        <span>+ ₹49.00</span>
+                        <span>+ ₹{COD_FEE_AMOUNT}.00</span>
                       </div>
                     )}
                     <div className="flex justify-between items-center mb-5 pt-2 border-t border-brand/5">
-                      <span className="text-lg font-bold text-text-dark">Total Amount</span>
-                      <span className="text-2xl font-bold text-brand-secondary">₹{finalTotal.toFixed(2)}</span>
+                      <span className="text-lg font-bold text-text-dark dark:text-white">Total Amount</span>
+                      <span className="text-2xl font-bold text-brand-secondary dark:text-emerald-400">₹{finalTotal.toFixed(2)}</span>
                     </div>
 
                     {!isMinLimitSatisfied && (
-                      <div className="p-3 bg-red-50 border border-red-100 rounded-xl text-xs text-red-600 font-medium space-y-1 mb-3">
-                        <p className="flex items-center gap-1.5 font-bold">
-                          <span>⚠️</span> Minimum {paymentMethod === "cod" ? "COD" : "prepaid"} order amount is ₹{minPurchaseLimit}
-                        </p>
+                      <div className="p-3 bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-700 dark:text-red-300 font-medium space-y-2 mb-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-bold">
+                            Minimum {paymentMethod === "cod" ? "COD" : "prepaid"} order amount is ₹{minPurchaseLimit}
+                          </p>
+                          <Link
+                            href="/shop"
+                            className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold transition-colors shrink-0"
+                          >
+                            + Add More
+                          </Link>
+                        </div>
                         <p>
-                          Please add items worth ₹{(minPurchaseLimit - totalPrice).toFixed(2)} more to place your {paymentMethod === "cod" ? "COD" : "prepaid"} order
+                          Add ₹{(minPurchaseLimit - totalPrice).toFixed(2)} more to place a {paymentMethod === "cod" ? "COD" : "prepaid"} order
                           {paymentMethod === "prepaid" && isCODEligible && totalPrice >= MIN_COD_ORDER
-                            ? ` (or switch to Cash on Delivery, min. ₹${MIN_COD_ORDER}).`
+                            ? ` (or choose Cash on Delivery, min. ₹${MIN_COD_ORDER}).`
                             : "."}
                         </p>
                       </div>
                     )}
 
                     {checkoutNotice && (
-                      <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-semibold mb-3">
+                      <div className="p-3 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-700 dark:text-red-300 font-semibold mb-3">
                         {checkoutNotice}
                       </div>
                     )}
 
                     {!session && (
-                      <div className="p-3 bg-brand-hero/50 border border-brand/10 rounded-xl text-xs text-text-dark/75 mb-3">
+                      <div className="p-3 bg-brand-hero/50 dark:bg-[#121c16] border border-brand/10 dark:border-emerald-900/50 rounded-xl text-xs text-text-dark/80 dark:text-gray-200 mb-3">
                         No account needed — place your order directly using your delivery details above.
                       </div>
                     )}

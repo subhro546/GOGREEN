@@ -15,7 +15,7 @@ export async function PATCH(
 
     const { id } = await params;
     const body = await req.json();
-    const { status, shippingProvider, awbNumber } = body;
+    const { status, shippingProvider, awbNumber, cancellationReason } = body;
 
     const service = new AdminOrderService();
     const result = await service.updateSingleOrder({
@@ -23,6 +23,7 @@ export async function PATCH(
       status,
       shippingProvider,
       awbNumber,
+      cancellationReason,
     });
 
     return NextResponse.json({

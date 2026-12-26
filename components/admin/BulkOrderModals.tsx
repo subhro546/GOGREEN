@@ -10,6 +10,7 @@ import {
   validateShippingDetails,
   validateStatusTransition,
 } from "../../src/lib/orderWorkflow";
+import { PRESET_CANCELLATION_REASONS } from "./CancelOrderModal";
 
 export interface BulkOrderSummary {
   id: string;
@@ -28,7 +29,7 @@ interface BulkConfirmModalProps {
   selectedOrders: BulkOrderSummary[];
   submitting: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (cancellationReason?: string | null) => void;
 }
 
 export function BulkConfirmModal({
@@ -40,6 +41,14 @@ export function BulkConfirmModal({
   onCancel,
   onConfirm,
 }: BulkConfirmModalProps) {
+  const [cancelPreset, setCancelPreset] = useState<string>(PRESET_CANCELLATION_REASONS[0]);
+  const [cancelNote, setCancelNote] = useState<string>("");
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCancelPreset(PRESET_CANCELLATION_REASONS[0]);
+    setCancelNote("");
+  }, [isOpen, targetStatus]);
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -139,6 +148,45 @@ export function BulkConfirmModal({
               {targetStatus === "CANCELLED" ? " Cancelled orders cannot be reopened later." : ""}
             </p>
           )}
+
+          {targetStatus === "CANCELLED" && eligible.length > 0 && (
+            <div className="p-4 rounded-2xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/80 dark:border-red-900/50 space-y-3">
+              <div>
+                <label
+                  htmlFor="bulk-cancel-preset"
+                  className="block text-xs font-bold text-red-900 dark:text-red-300 mb-1"
+                >
+                  Cancellation Reason (included in customer emails)
+                </label>
+                <select
+                  id="bulk-cancel-preset"
+                  value={cancelPreset}
+                  onChange={(e) => setCancelPreset(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-red-200 dark:border-red-900 text-xs bg-white dark:bg-[#0b130e] text-text-dark dark:text-white"
+                >
+                  {PRESET_CANCELLATION_REASONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <input
+                  type="text"
+                  maxLength={350}
+                  value={cancelNote}
+                  onChange={(e) => setCancelNote(e.target.value)}
+                  placeholder={
+                    cancelPreset === "Other (custom reason)"
+                      ? "Enter custom cancellation reason..."
+                      : "Optional additional note..."
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-red-200 dark:border-red-900 text-xs bg-white dark:bg-[#0b130e] text-text-dark dark:text-white"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="px-6 py-4 bg-gray-50/60 border-t border-brand/10 flex justify-end gap-2.5">
@@ -152,8 +200,29 @@ export function BulkConfirmModal({
           </button>
           <button
             type="button"
-            onClick={onConfirm}
-            disabled={submitting || eligible.length === 0}
+            onClick={() => {
+              if (targetStatus !== "CANCELLED") {
+                onConfirm();
+                return;
+              }
+              const trimmed = cancelNote.trim();
+              const isNoReason =
+                cancelPreset === "No specific reason (send standard cancellation notice)";
+              const isCustom = cancelPreset === "Other (custom reason)";
+              const resolved = isNoReason || isCustom
+                ? trimmed || null
+                : trimmed
+                ? `${cancelPreset} — ${trimmed}`
+                : cancelPreset;
+              onConfirm(resolved);
+            }}
+            disabled={
+              submitting ||
+              eligible.length === 0 ||
+              (targetStatus === "CANCELLED" &&
+                cancelPreset === "Other (custom reason)" &&
+                !cancelNote.trim())
+            }
             className="px-5 py-2 rounded-xl text-xs font-bold bg-brand-secondary text-white hover:bg-brand-topbar transition-colors shadow flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {submitting ? (

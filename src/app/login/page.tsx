@@ -7,11 +7,13 @@ import Link from "next/link";
 import { FaEye, FaEyeSlash } from "react-icons/fa";
 import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
+import GoogleAuthButton from "../../../components/GoogleAuthButton";
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const registered = searchParams.get("registered");
+  const oauthError = searchParams.get("error");
   const callbackUrl = searchParams.get("callbackUrl") || "/";
 
   const [email, setEmail] = useState("");
@@ -36,7 +38,7 @@ function LoginForm() {
         setError(res.error);
       } else {
         router.push(callbackUrl);
-        router.refresh(); // Refresh to update auth state in UI
+        router.refresh();
       }
     } catch {
       setError("An unexpected error occurred");
@@ -45,45 +47,78 @@ function LoginForm() {
     }
   };
 
+  const displayError =
+    error ||
+    (oauthError === "OAuthSignin" || oauthError === "OAuthCallback"
+      ? "Google sign-in could not be completed. Please try again or use email login."
+      : oauthError === "AccessDenied"
+      ? "Google sign-in was cancelled or your Google account email is not verified."
+      : "");
+
   return (
-    <div className="w-full max-w-md p-8 bg-white rounded-2xl shadow-xl border border-brand/5">
-      <div className="text-center mb-8">
-        <h1 className="text-3xl font-heading font-bold text-brand-secondary italic">Welcome Back</h1>
-        <p className="text-text-dark/60 mt-2">Log in to your GOGREEN account</p>
+    <div className="w-full max-w-md p-8 bg-white dark:bg-[#0b130e] rounded-2xl shadow-xl border border-brand/10 dark:border-emerald-900/50">
+      <div className="text-center mb-6">
+        <h1 className="text-3xl font-heading font-bold text-brand-secondary italic">
+          Welcome Back
+        </h1>
+        <p className="text-text-dark/60 dark:text-gray-300 mt-2">
+          Log in to your GOGREEN account
+        </p>
       </div>
 
       {registered && (
-        <div className="mb-4 p-3 bg-green-50 text-green-700 rounded-lg text-sm text-center border border-green-200">
+        <div className="mb-4 p-3 bg-green-50 dark:bg-emerald-950/50 text-green-700 dark:text-emerald-300 rounded-lg text-sm text-center border border-green-200 dark:border-emerald-800">
           Registration successful! Please log in.
         </div>
       )}
 
-      {error && (
-        <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm text-center border border-red-200">
-          {error}
+      {displayError && (
+        <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-300 rounded-lg text-sm text-center border border-red-200 dark:border-red-900">
+          {displayError}
         </div>
       )}
 
+      {/* Google OAuth CTA */}
+      <GoogleAuthButton callbackUrl={callbackUrl} label="Continue with Google" />
+
+      <div className="relative my-6 flex items-center">
+        <div className="flex-1 border-t border-gray-200 dark:border-gray-800" />
+        <span className="px-3 text-xs font-semibold uppercase tracking-wider text-text-dark/45 dark:text-gray-400">
+          or log in with email
+        </span>
+        <div className="flex-1 border-t border-gray-200 dark:border-gray-800" />
+      </div>
+
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label htmlFor="login-email" className="block text-sm font-medium text-text-dark mb-1">Email Address</label>
+          <label
+            htmlFor="login-email"
+            className="block text-sm font-medium text-text-dark dark:text-gray-200 mb-1"
+          >
+            Email Address
+          </label>
           <input
             id="login-email"
             type="email"
             required
-            className="w-full px-4 py-2 border border-text-dark/20 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-secondary focus:border-transparent transition-all"
+            className="w-full px-4 py-2 border border-text-dark/20 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-secondary focus:border-transparent transition-all bg-white dark:bg-[#121c16] text-text-dark dark:text-white"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
         </div>
         <div>
-          <label htmlFor="login-password" className="block text-sm font-medium text-text-dark mb-1">Password</label>
+          <label
+            htmlFor="login-password"
+            className="block text-sm font-medium text-text-dark dark:text-gray-200 mb-1"
+          >
+            Password
+          </label>
           <div className="relative">
             <input
               id="login-password"
               type={showPassword ? "text" : "password"}
               required
-              className="w-full pl-4 pr-11 py-2 border border-text-dark/20 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-secondary focus:border-transparent transition-all"
+              className="w-full pl-4 pr-11 py-2 border border-text-dark/20 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-secondary focus:border-transparent transition-all bg-white dark:bg-[#121c16] text-text-dark dark:text-white"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -92,7 +127,7 @@ function LoginForm() {
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? "Hide password" : "Show password"}
               aria-pressed={showPassword}
-              className="absolute inset-y-0 right-0 flex items-center justify-center px-3.5 text-text-dark/50 hover:text-brand-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-secondary rounded-r-lg transition-colors"
+              className="absolute inset-y-0 right-0 flex items-center justify-center px-3.5 text-text-dark/50 dark:text-gray-400 hover:text-brand-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-secondary rounded-r-lg transition-colors"
             >
               {showPassword ? (
                 <FaEyeSlash className="w-4 h-4" aria-hidden="true" />
@@ -105,15 +140,22 @@ function LoginForm() {
         <button
           type="submit"
           disabled={loading}
-          className="w-full py-3 bg-brand-secondary text-white rounded-lg font-semibold hover:bg-brand-topbar transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-6"
+          className="w-full py-3 bg-brand-secondary text-white rounded-xl font-semibold hover:bg-brand-topbar transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-6 shadow-md"
         >
           {loading ? "Logging in..." : "Log In"}
         </button>
       </form>
 
-      <div className="mt-6 text-center text-sm text-text-dark/60">
+      <div className="mt-6 text-center text-sm text-text-dark/60 dark:text-gray-300">
         Don&apos;t have an account?{" "}
-        <Link href="/register" className="text-brand-topbar font-semibold hover:underline">
+        <Link
+          href={
+            callbackUrl && callbackUrl !== "/"
+              ? `/register?callbackUrl=${encodeURIComponent(callbackUrl)}`
+              : "/register"
+          }
+          className="text-brand-topbar dark:text-emerald-400 font-semibold hover:underline"
+        >
           Sign up
         </Link>
       </div>
@@ -125,8 +167,8 @@ export default function LoginPage() {
   return (
     <>
       <Navbar />
-      <main className="flex-1 flex items-center justify-center pt-24 pb-12 bg-brand-hero min-h-screen">
-        <Suspense fallback={<div>Loading...</div>}>
+      <main className="flex-1 flex items-center justify-center pt-24 pb-12 bg-brand-hero dark:bg-transparent min-h-screen px-4">
+        <Suspense fallback={<div className="text-sm text-brand-secondary">Loading...</div>}>
           <LoginForm />
         </Suspense>
       </main>

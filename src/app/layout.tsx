@@ -8,6 +8,7 @@ import AnnouncementTicker from "../../components/AnnouncementTicker";
 import TopBar from "../../components/TopBar";
 import NavigationProgress from "../../components/NavigationProgress";
 import DeferredGlobalWidgets from "../../components/DeferredGlobalWidgets";
+import LoginPromptModal from "../../components/LoginPromptModal";
 import { MetaPixelRouteTracker } from "../../components/MetaPixelTracker";
 import { META_PIXEL_ID } from "../lib/metaPixel";
 import { cn } from "@/lib/utils";
@@ -75,6 +76,7 @@ fbq('track', 'PageView');`}
         />
         <Providers>
           <DeferredGlobalWidgets />
+          <LoginPromptModal />
           <Suspense fallback={null}>
             <NavigationProgress />
             <MetaPixelRouteTracker />

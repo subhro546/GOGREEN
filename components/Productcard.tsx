@@ -138,7 +138,7 @@ const ProductCard = ({
                   </span>
                 )}
                 {potIncluded && potIncluded !== "None" && (
-                  <span className="text-[9px] bg-green-50 text-green-700 px-1.5 py-0.5 rounded font-semibold border border-green-100/50">
+                  <span className="text-[9px] bg-green-50 dark:bg-green-950/60 text-green-700 dark:text-green-300 px-1.5 py-0.5 rounded font-semibold border border-green-100/50 dark:border-green-800/40">
                     🪴 {potIncluded.split(" ")[0]}
                   </span>
                 )}

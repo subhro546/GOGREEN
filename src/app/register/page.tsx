@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useState, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
+import GoogleAuthButton from "../../../components/GoogleAuthButton";
 import { FaUser, FaMapMarkerAlt, FaSpinner } from "react-icons/fa";
 
 interface AddressFormState {
@@ -27,8 +28,10 @@ const initialAddressState: AddressFormState = {
   pincode: "",
 };
 
-export default function RegisterPage() {
+function RegisterForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const callbackUrl = searchParams.get("callbackUrl") || "/";
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -129,30 +132,40 @@ export default function RegisterPage() {
   };
 
   return (
-    <>
-      <Navbar />
-      <main className="flex-1 flex items-center justify-center pt-28 pb-16 bg-brand-hero min-h-screen px-4 sm:px-6">
-        <div className="w-full max-w-2xl p-6 sm:p-10 bg-white rounded-3xl shadow-xl border border-brand/10 transition-all">
-          <div className="text-center mb-8">
-            <span className="inline-block px-3 py-1 bg-brand-secondary/10 text-brand-secondary text-xs font-bold rounded-full uppercase tracking-wider mb-2">
-              Join GoGreen
-            </span>
-            <h1 className="text-3xl sm:text-4xl font-heading font-bold text-brand-secondary italic">
-              Create Account
-            </h1>
-            <p className="text-text-dark/60 mt-2 text-sm sm:text-base">
-              Create your account with your delivery details to enjoy seamless plant shopping
-            </p>
-          </div>
+    <div className="w-full max-w-2xl p-6 sm:p-10 bg-white dark:bg-[#0b130e] rounded-3xl shadow-xl border border-brand/10 dark:border-emerald-900/50 transition-all">
+      <div className="text-center mb-6">
+        <span className="inline-block px-3 py-1 bg-brand-secondary/10 dark:bg-emerald-950/60 text-brand-secondary dark:text-emerald-300 text-xs font-bold rounded-full uppercase tracking-wider mb-2">
+          Join GoGreen
+        </span>
+        <h1 className="text-3xl sm:text-4xl font-heading font-bold text-brand-secondary italic">
+          Create Account
+        </h1>
+        <p className="text-text-dark/60 dark:text-gray-300 mt-2 text-sm sm:text-base">
+          Create your account with your delivery details to enjoy seamless plant shopping
+        </p>
+      </div>
 
-          {error && (
-            <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-600 rounded-xl text-sm flex items-center gap-2">
-              <span className="text-base font-bold">⚠️</span>
-              <span>{error}</span>
-            </div>
-          )}
+      {error && (
+        <div className="mb-6 p-4 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-600 dark:text-red-300 rounded-xl text-sm flex items-center gap-2">
+          <span className="text-base font-bold">⚠️</span>
+          <span>{error}</span>
+        </div>
+      )}
 
-          <form onSubmit={handleSubmit} className="space-y-6">
+      {/* Instant Google Sign-Up Option */}
+      <div className="max-w-md mx-auto">
+        <GoogleAuthButton callbackUrl={callbackUrl} label="Continue with Google" />
+      </div>
+
+      <div className="relative my-6 flex items-center">
+        <div className="flex-1 border-t border-gray-200 dark:border-gray-800" />
+        <span className="px-3 text-xs font-semibold uppercase tracking-wider text-text-dark/45 dark:text-gray-400">
+          or sign up with email
+        </span>
+        <div className="flex-1 border-t border-gray-200 dark:border-gray-800" />
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-6">
             {/* Account Credentials Section */}
             <div className="space-y-4">
               <h2 className="text-sm font-bold uppercase tracking-wider text-brand-secondary flex items-center gap-2 pb-1 border-b border-brand/10">
@@ -346,13 +359,31 @@ export default function RegisterPage() {
             </button>
           </form>
 
-          <div className="mt-6 text-center text-sm text-text-dark/60">
+          <div className="mt-6 text-center text-sm text-text-dark/60 dark:text-gray-300">
             Already have an account?{" "}
-            <Link href="/login" className="text-brand-secondary font-bold hover:underline">
+            <Link
+              href={
+                callbackUrl && callbackUrl !== "/"
+                  ? `/login?callbackUrl=${encodeURIComponent(callbackUrl)}`
+                  : "/login"
+              }
+              className="text-brand-secondary dark:text-emerald-400 font-bold hover:underline"
+            >
               Log in
             </Link>
           </div>
-        </div>
+    </div>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <>
+      <Navbar />
+      <main className="flex-1 flex items-center justify-center pt-28 pb-16 bg-brand-hero dark:bg-transparent min-h-screen px-4 sm:px-6">
+        <Suspense fallback={<div className="text-sm text-brand-secondary">Loading...</div>}>
+          <RegisterForm />
+        </Suspense>
       </main>
       <Footer />
     </>

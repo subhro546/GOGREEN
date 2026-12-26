@@ -143,32 +143,6 @@ export default function FeaturedProductsSlider({ products }: { products: Product
           ))}
         </div>
       </div>
-
-      {/* ── BOTTOM CTA BANNER ── */}
-      <div className="w-full px-4 sm:px-14 md:px-20 lg:px-28 mt-6">
-        <div
-          className="rounded-3xl overflow-hidden relative shadow-lg"
-          style={{ background: 'linear-gradient(135deg, #2e7d32 0%, #388e3c 50%, #f9a825 100%)' }}
-        >
-          <div className="px-6 sm:px-10 py-8 sm:py-10 md:flex items-center justify-between gap-6 relative z-10">
-            <div>
-              <p className="text-green-100 text-xs font-semibold uppercase tracking-widest mb-1">🎉 Limited Time</p>
-              <h3 className="text-white text-2xl md:text-3xl font-heading font-bold italic">
-                Get 10% off your first order!
-              </h3>
-              <p className="text-green-100 mt-1 text-sm">
-                Use code <span className="font-bold bg-white/20 px-2 py-0.5 rounded">GOGREEN10</span> at checkout
-              </p>
-            </div>
-            <Link
-              href="/shop"
-              className="mt-5 md:mt-0 inline-flex items-center gap-2 bg-white text-green-700 font-bold py-3 px-8 rounded-full hover:bg-green-50 transition-all shadow-md hover:scale-105 shrink-0"
-            >
-              🛒 Shop Now
-            </Link>
-          </div>
-        </div>
-      </div>
     </section>
   );
 }

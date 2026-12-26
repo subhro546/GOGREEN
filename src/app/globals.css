@@ -135,9 +135,15 @@ html.dark .bg-\[\#edf7ed\] {
 }
 
 html.dark .bg-brand-hero,
+html.dark .bg-brand-hero\/60,
 html.dark .bg-brand-hero\/50,
-html.dark .bg-brand-hero\/30,
+html.dark .bg-brand-hero\/45,
 html.dark .bg-brand-hero\/40,
+html.dark .bg-brand-hero\/35,
+html.dark .bg-brand-hero\/30,
+html.dark .bg-brand-hero\/25,
+html.dark .bg-brand-hero\/20,
+html.dark .bg-brand-hero\/10,
 html.dark .bg-green-100 {
   background-color: #121c16 !important;
 }
@@ -160,11 +166,20 @@ html.dark .border-brand\/10 {
 
 /* Text Colors */
 html.dark .text-text-dark,
+html.dark .text-text-dark\/95,
+html.dark .text-text-dark\/90,
+html.dark .text-text-dark\/85,
 html.dark .text-text-dark\/80,
+html.dark .text-text-dark\/75,
 html.dark .text-text-dark\/70,
+html.dark .text-text-dark\/65,
 html.dark .text-text-dark\/60,
+html.dark .text-text-dark\/55,
 html.dark .text-text-dark\/50,
-html.dark .text-text-dark\/40 {
+html.dark .text-text-dark\/45,
+html.dark .text-text-dark\/40,
+html.dark .text-text-dark\/35,
+html.dark .text-text-dark\/30 {
   color: #f1fdf4 !important;
 }
 

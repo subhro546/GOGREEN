@@ -544,7 +544,7 @@ export default function OrderConfirmationClient({
   const totalSavings = order
     ? order.promoDiscount + order.couponDiscount + order.shippingDiscount
     : 0;
-  const freeDeliveryUnlocked = order ? order.subtotalAmount >= FREE_DELIVERY_THRESHOLD : false;
+  const freeDeliveryUnlocked = order ? order.shippingDiscount > 0 : false;
   const hasFreeGiftItem = order
     ? Boolean(order.freePlantName) || order.items.some((i) => i.isFreeGift)
     : false;

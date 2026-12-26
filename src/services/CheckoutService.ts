@@ -7,11 +7,13 @@ import { normalizeIndianPhone, signGuestActivationToken } from "../lib/guestAuth
 import {
   calculateCartPricing,
   getConfiguredFreePlantProductId,
+  MAX_COD_ORDER_AMOUNT,
 } from "../lib/promotions";
 import Razorpay from "razorpay";
 
 export const MIN_PREPAID_ORDER_AMOUNT = 449;
 export const MIN_COD_ORDER_AMOUNT = 349;
+export { MAX_COD_ORDER_AMOUNT };
 export const MAX_ACTIVE_COD_ORDERS_PER_PHONE = 2;
 const PAYMENT_ATTEMPT_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -218,8 +220,8 @@ export class CheckoutService {
       couponCode,
     });
 
-    if (cleanMethod === "cod" && totalItemsSubtotal >= 1000) {
-      throw new Error("Cash on Delivery is only available for orders below ₹1000.");
+    if (cleanMethod === "cod" && totalItemsSubtotal > MAX_COD_ORDER_AMOUNT) {
+      throw new Error(`Cash on Delivery is only available for orders up to ₹${MAX_COD_ORDER_AMOUNT}.`);
     }
 
     // Lightweight COD abuse protection: max 2 active (PENDING / APPROVED) COD orders per guest phone
