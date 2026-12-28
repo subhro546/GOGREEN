@@ -13,22 +13,25 @@ import { MetaPixelRouteTracker } from "../../components/MetaPixelTracker";
 import { META_PIXEL_ID } from "../lib/metaPixel";
 import { cn } from "@/lib/utils";
 
-const geist = Geist({subsets:['latin'],variable:'--font-sans'});
+const geist = Geist({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
 
 const inter = Inter({
   variable: "--font-inter",
   subsets: ["latin"],
+  display: "swap",
 });
 
 const playfair = Playfair_Display({
   variable: "--font-playfair",
   subsets: ["latin"],
+  display: "swap",
 });
 
 const carroisGothic = Carrois_Gothic_SC({
   variable: "--font-heading",
   subsets: ["latin"],
   weight: "400",
+  display: "swap",
 });
 
 export const metadata: Metadata = {

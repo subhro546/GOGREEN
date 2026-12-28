@@ -8,7 +8,7 @@ const Footer = () => {
           
           <div className="space-y-4">
             <Link href="/" className="text-2xl font-heading font-bold text-white flex items-center gap-2">
-              <img src="/logo.png" alt="GoGreen Nursery Logo" className="h-8 w-8 object-contain brightness-0 invert" />
+              <img src="/logo.webp" alt="GoGreen Nursery Logo" width={32} height={32} loading="lazy" decoding="async" className="h-8 w-8 object-contain brightness-0 invert" />
               <span>GoGreen Nursery</span>
             </Link>
             <p className="text-brand-light/80 text-sm leading-relaxed max-w-xs">

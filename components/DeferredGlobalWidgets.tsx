@@ -13,30 +13,47 @@ const WhatsAppWidget = dynamic(() => import("./WhatsAppWidget"), {
 
 export default function DeferredGlobalWidgets() {
   const [ready, setReady] = useState(false);
+  const [enableGrainient, setEnableGrainient] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+
     const activate = () => {
-      if (!cancelled) setReady(true);
+      if (cancelled) return;
+      setReady(true);
+      const isDesktop = window.innerWidth >= 768;
+      const prefersReducedMotion =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (isDesktop && !prefersReducedMotion) {
+        setEnableGrainient(true);
+      }
     };
 
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
+    const onInteract = () => {
+      activate();
+      cleanupListeners();
     };
 
-    if (typeof win.requestIdleCallback === "function") {
-      const idleId = win.requestIdleCallback(activate, { timeout: 1200 });
-      return () => {
-        cancelled = true;
-        win.cancelIdleCallback?.(idleId);
-      };
-    }
+    const cleanupListeners = () => {
+      window.removeEventListener("pointerdown", onInteract);
+      window.removeEventListener("scroll", onInteract);
+      window.removeEventListener("keydown", onInteract);
+    };
 
-    const timer = setTimeout(activate, 450);
+    window.addEventListener("pointerdown", onInteract, { passive: true, once: true });
+    window.addEventListener("scroll", onInteract, { passive: true, once: true });
+    window.addEventListener("keydown", onInteract, { passive: true, once: true });
+
+    const timer = setTimeout(() => {
+      activate();
+      cleanupListeners();
+    }, 4500);
+
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      cleanupListeners();
     };
   }, []);
 
@@ -44,7 +61,7 @@ export default function DeferredGlobalWidgets() {
 
   return (
     <>
-      <BackgroundGrainient />
+      {enableGrainient && <BackgroundGrainient />}
       <WhatsAppWidget />
     </>
   );
