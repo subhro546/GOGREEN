@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import crypto from "crypto";
 import {
   confirmPaymentAttempt,
@@ -62,7 +62,12 @@ export async function POST(req: Request) {
         razorpayOrderId,
         razorpayPaymentId,
         paidAmountPaise,
+        deferPostConfirm: true,
       });
+
+      if (confirmed.runPostConfirm) {
+        after(confirmed.runPostConfirm);
+      }
 
       return NextResponse.json({
         received: true,

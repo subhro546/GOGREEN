@@ -46,8 +46,9 @@ export async function confirmPaymentAttempt(params: {
   razorpayOrderId: string;
   razorpayPaymentId: string;
   paidAmountPaise?: number;
+  deferPostConfirm?: boolean;
 }) {
-  const { razorpayOrderId, razorpayPaymentId, paidAmountPaise } = params;
+  const { razorpayOrderId, razorpayPaymentId, paidAmountPaise, deferPostConfirm = false } = params;
 
   const result = await prisma.$transaction(async (tx) => {
     const attempt = await tx.paymentAttempt.findUnique({
@@ -239,17 +240,23 @@ export async function confirmPaymentAttempt(params: {
     };
   }, { maxWait: 10000, timeout: 30000 });
 
-  if (!result.alreadyConfirmed) {
-    await saveShippingAddress(result.order.userId, result.order.shippingAddress);
-    if (result.attempt.otpChallengeId) {
-      const otpService = new GuestOtpService();
-      await otpService.markTokenConsumed(result.attempt.otpChallengeId);
-    }
-    try {
-      await notifyOrderPlacement(result.order);
-    } catch (notifErr) {
-      console.error("Order notification error during confirmation (non-fatal):", notifErr);
-    }
+  const runPostConfirm = !result.alreadyConfirmed
+    ? async () => {
+        await saveShippingAddress(result.order.userId, result.order.shippingAddress);
+        if (result.attempt.otpChallengeId) {
+          const otpService = new GuestOtpService();
+          await otpService.markTokenConsumed(result.attempt.otpChallengeId);
+        }
+        try {
+          await notifyOrderPlacement(result.order);
+        } catch (notifErr) {
+          console.error("Order notification error during confirmation (non-fatal):", notifErr);
+        }
+      }
+    : undefined;
+
+  if (runPostConfirm && !deferPostConfirm) {
+    await runPostConfirm();
   }
 
   const activationToken =
@@ -266,6 +273,7 @@ export async function confirmPaymentAttempt(params: {
     alreadyConfirmed: result.alreadyConfirmed,
     canActivateAccount: Boolean(activationToken),
     activationToken,
+    runPostConfirm: deferPostConfirm ? runPostConfirm : undefined,
   };
 }
 

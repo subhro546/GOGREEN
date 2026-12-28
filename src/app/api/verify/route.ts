@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "../../../lib/authOptions";
 import { prisma } from "../../../lib/prisma";
@@ -139,7 +139,12 @@ export async function POST(req: Request) {
       razorpayOrderId: attempt.razorpayOrderId,
       razorpayPaymentId: razorpay_payment_id,
       paidAmountPaise,
+      deferPostConfirm: true,
     });
+
+    if (confirmed.runPostConfirm) {
+      after(confirmed.runPostConfirm);
+    }
 
     return NextResponse.json({
       message: confirmed.alreadyConfirmed
