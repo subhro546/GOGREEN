@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { IProductRepository } from "../interfaces/IProductRepository";
 import { IOrderRepository } from "../interfaces/IOrderRepository";
 import { prisma } from "../lib/prisma";
@@ -277,14 +278,17 @@ export class CheckoutService {
           }
         }
 
-        await Promise.all(
-          verifiedProducts.map((vp) =>
-            tx.product.update({
-              where: { id: vp.id },
-              data: { stock: { decrement: vp.quantity } },
-            })
-          )
-        );
+        if (verifiedProducts.length > 0) {
+          const tuples = verifiedProducts.map(
+            (vp) => Prisma.sql`(${vp.id}, ${vp.quantity}::integer)`
+          );
+          await tx.$executeRaw`
+            UPDATE "Product" AS p
+            SET "stock" = p."stock" - v."qty", "updatedAt" = NOW()
+            FROM (VALUES ${Prisma.join(tuples)}) AS v("id", "qty")
+            WHERE p."id" = v."id"
+          `;
+        }
 
         let finalFreePlant = awardedFreePlant;
         if (finalFreePlant) {

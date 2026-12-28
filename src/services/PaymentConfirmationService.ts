@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { generateNextOrderId } from "../repositories/PrismaOrderRepository";
 import { notifyOrderPlacement } from "../lib/notifications";
@@ -130,16 +131,20 @@ export async function confirmPaymentAttempt(params: {
     let freePlantIdFinal: string | null = attempt.freePlantId;
     let freePlantNameFinal: string | null = attempt.freePlantName;
 
-    // Atomically decrement inventory for paid items in parallel (avoids sequential round-trip timeouts on multi-item orders)
+    // Atomically decrement inventory for all paid items in ONE single SQL round-trip
+    // (critical for serverless cross-region latency so multi-item Razorpay webhooks finish in <1s)
     const paidItems = snapshotItems.filter((item) => !item.isFreeGift);
-    await Promise.all(
-      paidItems.map((item) =>
-        tx.product.update({
-          where: { id: item.productId },
-          data: { stock: { decrement: item.quantity } },
-        })
-      )
-    );
+    if (paidItems.length > 0) {
+      const tuples = paidItems.map(
+        (item) => Prisma.sql`(${item.productId}, ${item.quantity}::integer)`
+      );
+      await tx.$executeRaw`
+        UPDATE "Product" AS p
+        SET "stock" = p."stock" - v."qty", "updatedAt" = NOW()
+        FROM (VALUES ${Prisma.join(tuples)}) AS v("id", "qty")
+        WHERE p."id" = v."id"
+      `;
+    }
     for (const item of paidItems) {
       orderItemsToCreate.push({
         productId: item.productId,
