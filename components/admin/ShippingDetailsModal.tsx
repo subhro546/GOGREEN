@@ -13,6 +13,9 @@ interface ShippingDetailsModalProps {
   orderId: string;
   customerName?: string | null;
   currentStatus: string;
+  paymentMethod?: string | null;
+  advancePaidAmount?: number | null;
+  codBalanceAmount?: number | null;
   initialProvider?: string | null;
   initialAwb?: string | null;
   onClose: () => void;
@@ -26,6 +29,9 @@ export default function ShippingDetailsModal({
   orderId,
   customerName,
   currentStatus,
+  paymentMethod,
+  advancePaidAmount,
+  codBalanceAmount,
   initialProvider,
   initialAwb,
   onClose,
@@ -155,6 +161,21 @@ export default function ShippingDetailsModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {(paymentMethod || "").toUpperCase() === "SPLIT" && (
+            <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 text-purple-950 text-xs space-y-1">
+              <p className="font-bold text-purple-900">
+                Split Payment Order — Collect Remaining Balance via COD
+              </p>
+              <p>
+                Paid Online (20%): <strong>₹{(advancePaidAmount || 0).toFixed(2)}</strong> ·{" "}
+                Courier COD Collectable Amount:{" "}
+                <strong className="text-purple-900 underline">
+                  ₹{(codBalanceAmount || 0).toFixed(2)}
+                </strong>
+              </p>
+            </div>
+          )}
+
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
               {error}

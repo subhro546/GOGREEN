@@ -130,13 +130,17 @@ export async function confirmPaymentAttempt(params: {
     let freePlantIdFinal: string | null = attempt.freePlantId;
     let freePlantNameFinal: string | null = attempt.freePlantName;
 
-    // Atomically decrement inventory for paid items first, then free gift if still in stock
-    for (const item of snapshotItems) {
-      if (item.isFreeGift) continue;
-      await tx.product.update({
-        where: { id: item.productId },
-        data: { stock: { decrement: item.quantity } },
-      });
+    // Atomically decrement inventory for paid items in parallel (avoids sequential round-trip timeouts on multi-item orders)
+    const paidItems = snapshotItems.filter((item) => !item.isFreeGift);
+    await Promise.all(
+      paidItems.map((item) =>
+        tx.product.update({
+          where: { id: item.productId },
+          data: { stock: { decrement: item.quantity } },
+        })
+      )
+    );
+    for (const item of paidItems) {
       orderItemsToCreate.push({
         productId: item.productId,
         quantity: item.quantity,
@@ -169,12 +173,20 @@ export async function confirmPaymentAttempt(params: {
       }
     }
 
+    const isSplit = (attempt.paymentMethod || "").toUpperCase() === "SPLIT";
+    const codBalanceAmount = isSplit ? Math.max(0, attempt.codBalanceAmount || 0) : 0;
+    const totalOrderAmount = isSplit
+      ? typeof attempt.totalOrderAmount === "number" && attempt.totalOrderAmount > 0
+        ? attempt.totalOrderAmount
+        : Math.round((attempt.amount + codBalanceAmount + Number.EPSILON) * 100) / 100
+      : attempt.amount;
+
     const nextOrderId = await generateNextOrderId(tx);
     const createdOrder = await tx.order.create({
       data: {
         id: nextOrderId,
         userId: attempt.userId,
-        totalAmount: attempt.amount,
+        totalAmount: totalOrderAmount,
         discount: attempt.promoDiscount + attempt.couponDiscount,
         subtotalAmount: attempt.subtotalAmount,
         promoDiscount: attempt.promoDiscount,
@@ -183,11 +195,13 @@ export async function confirmPaymentAttempt(params: {
         shippingAmount: attempt.shippingAmount,
         shippingDiscount: attempt.shippingDiscount,
         codFee: 0,
+        advancePaidAmount: attempt.amount,
+        codBalanceAmount,
         freePlantProductId: freePlantIdFinal,
         freePlantName: freePlantNameFinal,
-        paymentMethod: "PREPAID",
-        paymentStatus: "PAID",
-        status: "PAID",
+        paymentMethod: isSplit ? "SPLIT" : "PREPAID",
+        paymentStatus: isSplit ? "PARTIALLY_PAID" : "PAID",
+        status: isSplit ? "PENDING" : "PAID",
         shippingAddress: attempt.shippingAddress,
         guestPhone: attempt.guestPhone,
         customerName: attempt.customerName,
@@ -218,7 +232,7 @@ export async function confirmPaymentAttempt(params: {
       attempt,
       alreadyConfirmed: false,
     };
-  });
+  }, { maxWait: 10000, timeout: 30000 });
 
   if (!result.alreadyConfirmed) {
     await saveShippingAddress(result.order.userId, result.order.shippingAddress);

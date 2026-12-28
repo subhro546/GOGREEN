@@ -40,11 +40,14 @@ export function formatDisplayOrderId(orderId: string): string {
 
 /**
  * Validates whether an order can transition from currentStatus to targetStatus.
- * Prevents overwriting terminal states (DELIVERED, CANCELLED), no-op updates, and invalid jumps.
+ * - By default (used for bulk updates), prevents overwriting terminal states (DELIVERED, CANCELLED).
+ * - With `allowTerminalOverride: true` (used for single-order admin edits), allows an admin
+ *   to correct an accidental DELIVERED or CANCELLED status to any other valid status.
  */
 export function validateStatusTransition(
   currentStatus: string,
-  targetStatus: string
+  targetStatus: string,
+  options?: { allowTerminalOverride?: boolean }
 ): { valid: boolean; reason?: string } {
   const current = currentStatus?.trim().toUpperCase();
   const target = targetStatus?.trim().toUpperCase();
@@ -62,6 +65,9 @@ export function validateStatusTransition(
   }
 
   if (current === "DELIVERED" || current === "CANCELLED") {
+    if (options?.allowTerminalOverride) {
+      return { valid: true };
+    }
     return {
       valid: false,
       reason: `Order is already ${current} and cannot be modified`,

@@ -14,6 +14,7 @@ import { saveOrderConfirmationContext } from "../../lib/orderConfirmationSession
 import {
   AUTO_DISCOUNT_THRESHOLD,
   calculateCartPricing,
+  CheckoutPaymentMode,
   COD_FEE_AMOUNT,
   FREE_PLANT_THRESHOLD,
   MAX_COD_ORDER_AMOUNT,
@@ -21,6 +22,7 @@ import {
 
 const MIN_PREPAID_ORDER = 449;
 const MIN_COD_ORDER = 349;
+const MIN_SPLIT_ORDER = 349;
 const CHECKOUT_DRAFT_STORAGE_KEY = "gogreen_checkout_draft";
 
 function normalizePhoneDigits(value: string): string {
@@ -62,7 +64,7 @@ export default function CartPage() {
   const [savedAddresses, setSavedAddresses] = useState<{ id: string; address: string }[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const [addressForm, setAddressForm] = useState<AddressForm>(emptyForm);
-  const [paymentMethod, setPaymentMethod] = useState<"prepaid" | "cod">("prepaid");
+  const [paymentMethod, setPaymentMethod] = useState<CheckoutPaymentMode>("prepaid");
   const { data: session } = useSession();
   const router = useRouter();
 
@@ -86,6 +88,7 @@ export default function CartPage() {
   const hasNonCodItems = nonCodItems.length > 0;
   const isWithinCodCap = totalPrice <= MAX_COD_ORDER_AMOUNT;
   const isCODEligible = isWithinCodCap && !hasNonCodItems;
+  const isSplitEligible = !hasNonCodItems; // No maximum cap for Split Payment
   const isNewAddress = selectedAddressId === "new" || savedAddresses.length === 0;
   const rawTotalShipping = items.reduce((sum, item) => sum + (item.shippingCharge ?? 0) * item.quantity, 0);
 
@@ -96,7 +99,7 @@ export default function CartPage() {
     couponCode: appliedCoupon,
   });
 
-  // Always compute what the customer gets if they choose Prepaid so we can show exact savings on COD
+  // Always compute what the customer gets if they choose Prepaid or Split so we can show accurate previews
   const prepaidPreview = calculateCartPricing({
     merchandiseSubtotal: totalPrice,
     rawShipping: rawTotalShipping,
@@ -104,11 +107,22 @@ export default function CartPage() {
     couponCode: appliedCoupon,
   });
 
+  const splitPreview = calculateCartPricing({
+    merchandiseSubtotal: totalPrice,
+    rawShipping: rawTotalShipping,
+    paymentMethod: "split",
+  });
+
   const discount = pricing.totalDiscount;
   const totalShipping = pricing.netShipping;
   const finalTotal = pricing.finalTotal;
   const prepaidSavings = Math.max(0, finalTotal - prepaidPreview.finalTotal);
-  const minPurchaseLimit = paymentMethod === "cod" ? MIN_COD_ORDER : MIN_PREPAID_ORDER;
+  const minPurchaseLimit =
+    paymentMethod === "cod"
+      ? MIN_COD_ORDER
+      : paymentMethod === "split"
+      ? MIN_SPLIT_ORDER
+      : MIN_PREPAID_ORDER;
   const isMinLimitSatisfied = totalPrice >= minPurchaseLimit;
 
   const freePlantProduct = freePlantInfo.product;
@@ -163,7 +177,11 @@ export default function CartPage() {
         if (parsed.addressForm && typeof parsed.addressForm === "object") {
           setAddressForm((prev) => ({ ...prev, ...parsed.addressForm }));
         }
-        if (parsed.paymentMethod === "cod" || parsed.paymentMethod === "prepaid") {
+        if (
+          parsed.paymentMethod === "cod" ||
+          parsed.paymentMethod === "prepaid" ||
+          parsed.paymentMethod === "split"
+        ) {
           setPaymentMethod(parsed.paymentMethod);
         }
         if (typeof parsed.appliedCoupon === "string" && parsed.appliedCoupon) {
@@ -229,8 +247,12 @@ export default function CartPage() {
   }, [mounted, addressForm, paymentMethod, appliedCoupon]);
 
   useEffect(() => {
-    if (!isCODEligible) setPaymentMethod("prepaid");
-  }, [isCODEligible]);
+    if (hasNonCodItems && paymentMethod !== "prepaid") {
+      setPaymentMethod("prepaid");
+    } else if (!isCODEligible && paymentMethod === "cod") {
+      setPaymentMethod("prepaid");
+    }
+  }, [hasNonCodItems, isCODEligible, paymentMethod]);
 
   useEffect(() => {
     if (session) {
@@ -345,14 +367,15 @@ export default function CartPage() {
         return;
       }
 
+      const onlineMode: "prepaid" | "split" = paymentMethod === "split" ? "split" : "prepaid";
       const res = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           items,
           shippingAddress,
-          paymentMethod: "prepaid",
-          couponCode: appliedCoupon || undefined,
+          paymentMethod: onlineMode,
+          couponCode: onlineMode === "prepaid" ? appliedCoupon || undefined : undefined,
           discount,
           phone: activePhone || undefined,
           customerName: addressForm.fullName.trim() || undefined,
@@ -373,12 +396,12 @@ export default function CartPage() {
       const attemptQuery = new URLSearchParams();
       if (orderData.attemptId) attemptQuery.set("attemptId", orderData.attemptId);
       if (orderData.id) attemptQuery.set("ref", orderData.id);
-      attemptQuery.set("mode", "prepaid");
+      attemptQuery.set("mode", onlineMode);
 
       saveOrderConfirmationContext({
         attemptId: orderData.attemptId,
         razorpayOrderId: orderData.id,
-        paymentMethod: "prepaid",
+        paymentMethod: onlineMode,
         viewToken: orderData.viewToken,
         guestToken: guestTokenToUse,
         createdAt: Date.now(),
@@ -389,7 +412,7 @@ export default function CartPage() {
         saveOrderConfirmationContext({
           attemptId: orderData.attemptId,
           razorpayOrderId: orderData.id,
-          paymentMethod: "prepaid",
+          paymentMethod: onlineMode,
           viewToken: orderData.viewToken,
           guestToken: guestTokenToUse,
           pendingVerify: {
@@ -432,7 +455,10 @@ export default function CartPage() {
         amount: orderData.amount,
         currency: orderData.currency,
         name: "GoGreen Nursery",
-        description: "Plant Purchase",
+        description:
+          onlineMode === "split"
+            ? "Split Payment (20% Online Advance)"
+            : "Plant Purchase",
         order_id: orderData.id,
         handler: (response: {
           razorpay_payment_id: string;
@@ -444,7 +470,7 @@ export default function CartPage() {
           saveOrderConfirmationContext({
             attemptId: orderData.attemptId,
             razorpayOrderId: orderData.id,
-            paymentMethod: "prepaid",
+            paymentMethod: onlineMode,
             viewToken: orderData.viewToken,
             guestToken: guestTokenToUse,
             pendingVerify: {
@@ -479,7 +505,7 @@ export default function CartPage() {
         saveOrderConfirmationContext({
           attemptId: orderData.attemptId,
           razorpayOrderId: orderData.id,
-          paymentMethod: "prepaid",
+          paymentMethod: onlineMode,
           viewToken: orderData.viewToken,
           guestToken: guestTokenToUse,
           failureReason: reason,
@@ -729,8 +755,9 @@ export default function CartPage() {
                       </span>
                     </div>
 
-                    {isCODEligible ? (
+                    {isSplitEligible ? (
                       <div className="space-y-2.5">
+                        {/* Option 1: 100% Pay Online */}
                         <label
                           className={`flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-all text-sm ${
                             paymentMethod === "prepaid"
@@ -758,32 +785,64 @@ export default function CartPage() {
                           </div>
                         </label>
 
+                        {/* Option 2: Split Payment (20% Online + Remaining COD with 5% discount on COD, No Max Cap) */}
                         <label
                           className={`flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-all text-sm ${
-                            paymentMethod === "cod"
-                              ? "border-brand-secondary bg-emerald-50/50 dark:bg-emerald-950/35 ring-1 ring-brand-secondary/30"
-                              : "border-gray-200 dark:border-gray-800 hover:border-brand-secondary/40"
+                            paymentMethod === "split"
+                              ? "border-purple-600 bg-purple-50/50 dark:bg-purple-950/30 ring-1 ring-purple-500/30"
+                              : "border-gray-200 dark:border-gray-800 hover:border-purple-400/50"
                           }`}
                         >
                           <input
                             type="radio"
                             name="payment"
-                            checked={paymentMethod === "cod"}
-                            onChange={() => setPaymentMethod("cod")}
-                            className="mt-0.5 w-4 h-4 accent-brand-secondary"
+                            checked={paymentMethod === "split"}
+                            onChange={() => setPaymentMethod("split")}
+                            className="mt-0.5 w-4 h-4 accent-purple-600"
                           />
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-2">
+                              <p className="font-semibold text-text-dark dark:text-white">
+                                Split Payment (20% Online + COD)
+                              </p>
+                              <span className="px-2 py-0.5 text-[10px] font-semibold tracking-wide rounded-md bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-200 shrink-0">
+                                5% Off COD
+                              </span>
+                            </div>
+                            <p className="text-xs text-text-dark/55 dark:text-gray-400 mt-0.5">
+                              Pay ₹{splitPreview.onlinePayableNow.toFixed(2)} now · ₹{splitPreview.codBalanceDue.toFixed(2)} on delivery · No max limit
+                            </p>
+                          </div>
+                        </label>
+
+                        {/* Option 3: 100% Cash on Delivery (only up to ₹999) */}
+                        {isCODEligible ? (
+                          <label
+                            className={`flex items-center gap-3 p-3.5 rounded-2xl border cursor-pointer transition-all text-sm ${
+                              paymentMethod === "cod"
+                                ? "border-brand-secondary bg-emerald-50/50 dark:bg-emerald-950/35 ring-1 ring-brand-secondary/30"
+                                : "border-gray-200 dark:border-gray-800 hover:border-brand-secondary/40"
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="payment"
+                              checked={paymentMethod === "cod"}
+                              onChange={() => setPaymentMethod("cod")}
+                              className="w-4 h-4 accent-brand-secondary"
+                            />
+                            <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
                               <p className="font-semibold text-text-dark dark:text-white">Cash on Delivery</p>
                               <span className="px-2 py-0.5 text-[10px] font-medium rounded-md bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
                                 ₹{MIN_COD_ORDER}–₹{MAX_COD_ORDER_AMOUNT}
                               </span>
                             </div>
-                            <p className="text-xs text-text-dark/55 dark:text-gray-400 mt-0.5">
-                              Pay ₹{finalTotal.toFixed(2)} on delivery · +₹{COD_FEE_AMOUNT} COD fee · No promo offers
-                            </p>
-                          </div>
-                        </label>
+                          </label>
+                        ) : (
+                          <p className="text-[11px] text-text-dark/55 dark:text-gray-400 px-1">
+                            100% Cash on Delivery is available up to ₹{MAX_COD_ORDER_AMOUNT}. For larger orders, use Split Payment (20% online, rest on delivery) or Pay Online.
+                          </p>
+                        )}
 
                         {/* ── Prepaid Benefits Comparison when COD is selected ── */}
                         {paymentMethod === "cod" && (
@@ -993,8 +1052,18 @@ export default function CartPage() {
                       <span>₹{pricing.subtotalAmount.toFixed(2)}</span>
                     </div>
                     {pricing.promoDiscount > 0 && (
-                      <div className="flex justify-between items-center text-sm text-emerald-800 dark:text-emerald-200 font-semibold bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 rounded-lg border border-emerald-200/60 dark:border-emerald-800/60">
-                        <span>Prepaid Offer (15% off)</span>
+                      <div
+                        className={`flex justify-between items-center text-sm font-semibold px-3 py-1.5 rounded-lg border ${
+                          paymentMethod === "split"
+                            ? "text-purple-900 dark:text-purple-200 bg-purple-50 dark:bg-purple-950/45 border-purple-200/70 dark:border-purple-800/60"
+                            : "text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/60 dark:border-emerald-800/60"
+                        }`}
+                      >
+                        <span>
+                          {paymentMethod === "split"
+                            ? "Split Discount (5% on COD)"
+                            : "Prepaid Offer (15% off)"}
+                        </span>
                         <span>- ₹{pricing.promoDiscount.toFixed(2)}</span>
                       </div>
                     )}
@@ -1020,16 +1089,37 @@ export default function CartPage() {
                         <span>+ ₹{COD_FEE_AMOUNT}.00</span>
                       </div>
                     )}
-                    <div className="flex justify-between items-center mb-5 pt-2 border-t border-brand/5">
+                    <div className="flex justify-between items-center mb-3 pt-2 border-t border-brand/5">
                       <span className="text-lg font-bold text-text-dark dark:text-white">Total Amount</span>
                       <span className="text-2xl font-bold text-brand-secondary dark:text-emerald-400">₹{finalTotal.toFixed(2)}</span>
                     </div>
+
+                    {paymentMethod === "split" && (
+                      <div className="p-3.5 rounded-2xl bg-purple-50/70 dark:bg-[#161021] border border-purple-200/80 dark:border-purple-800/60 space-y-1.5 text-xs mb-4">
+                        <div className="flex justify-between items-center font-semibold text-purple-950 dark:text-purple-200">
+                          <span>Pay Online Now (20%)</span>
+                          <span className="text-sm font-bold">₹{pricing.onlinePayableNow.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between items-center text-text-dark/65 dark:text-gray-300">
+                          <span>Remaining COD (80% − 5% discount)</span>
+                          <span className="font-semibold text-text-dark dark:text-white">
+                            ₹{pricing.codBalanceDue.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
                     {!isMinLimitSatisfied && (
                       <div className="p-3 bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-700 dark:text-red-300 font-medium space-y-2 mb-3">
                         <div className="flex items-center justify-between gap-2">
                           <p className="font-bold">
-                            Minimum {paymentMethod === "cod" ? "COD" : "prepaid"} order amount is ₹{minPurchaseLimit}
+                            Minimum{" "}
+                            {paymentMethod === "cod"
+                              ? "COD"
+                              : paymentMethod === "split"
+                              ? "Split Payment"
+                              : "prepaid"}{" "}
+                            order amount is ₹{minPurchaseLimit}
                           </p>
                           <Link
                             href="/shop"
@@ -1039,9 +1129,15 @@ export default function CartPage() {
                           </Link>
                         </div>
                         <p>
-                          Add ₹{(minPurchaseLimit - totalPrice).toFixed(2)} more to place a {paymentMethod === "cod" ? "COD" : "prepaid"} order
-                          {paymentMethod === "prepaid" && isCODEligible && totalPrice >= MIN_COD_ORDER
-                            ? ` (or choose Cash on Delivery, min. ₹${MIN_COD_ORDER}).`
+                          Add ₹{(minPurchaseLimit - totalPrice).toFixed(2)} more to place a{" "}
+                          {paymentMethod === "cod"
+                            ? "COD"
+                            : paymentMethod === "split"
+                            ? "Split Payment"
+                            : "prepaid"}{" "}
+                          order
+                          {paymentMethod === "prepaid" && isSplitEligible && totalPrice >= MIN_SPLIT_ORDER
+                            ? ` (or choose Split Payment / Cash on Delivery, min. ₹${MIN_SPLIT_ORDER}).`
                             : "."}
                         </p>
                       </div>
@@ -1068,6 +1164,8 @@ export default function CartPage() {
                         ? "Processing..."
                         : paymentMethod === "cod"
                         ? "Place Order (COD)"
+                        : paymentMethod === "split"
+                        ? `Pay 20% Now (₹${pricing.onlinePayableNow.toFixed(2)})`
                         : "Pay Now"}
                       {!loading && (
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">

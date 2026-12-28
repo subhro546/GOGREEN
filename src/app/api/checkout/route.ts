@@ -104,10 +104,11 @@ export async function POST(req: Request) {
 
       targetUserId = resolvedCustomer.userId;
 
-      // For prepaid guest checkout, issue a lightweight non-OTP ownership session token
+      // For prepaid or split guest checkout, issue a lightweight non-OTP ownership session token
       // so /api/verify and /api/checkout/cancel can authenticate ownership without SMS/OTP.
       let sessionRef: string | undefined;
-      if (String(paymentMethod || "").toLowerCase().trim() === "prepaid") {
+      const requestedMethod = String(paymentMethod || "").toLowerCase().trim();
+      if (requestedMethod === "prepaid" || requestedMethod === "split") {
         sessionRef = `gsess_${crypto.randomUUID()}`;
         const now = new Date();
         await prisma.otpVerification.create({
@@ -213,7 +214,8 @@ export async function POST(req: Request) {
       errorMsg.includes("pincode") ||
       errorMsg.includes("pending COD orders") ||
       errorMsg.includes("Too many") ||
-      errorMsg.includes("Cash on Delivery")
+      errorMsg.includes("Cash on Delivery") ||
+      errorMsg.includes("Split Payment")
     );
     return NextResponse.json(
       { message: errorMsg },

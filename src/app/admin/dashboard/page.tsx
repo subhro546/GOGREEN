@@ -12,25 +12,36 @@ export default async function AdminDashboard() {
     OR: [
       { paymentMethod: "COD" },
       { paymentMethod: "PREPAID", paymentStatus: { in: ["PAID", "CANCELLED"] } },
+      { paymentMethod: "SPLIT", paymentStatus: { in: ["PARTIALLY_PAID", "PAID", "CANCELLED"] } },
     ],
   };
 
-  // Revenue only counts active confirmed COD orders and paid prepaid orders (never cancelled, unpaid, or free gifts)
+  // Revenue only counts active confirmed COD orders, verified Split orders, and paid prepaid orders (never cancelled, unpaid, or free gifts)
   const revenueOrdersWhere = {
     status: { not: "CANCELLED" },
     OR: [
       { paymentMethod: "COD" },
       { paymentMethod: "PREPAID", paymentStatus: "PAID" },
+      { paymentMethod: "SPLIT", paymentStatus: { in: ["PARTIALLY_PAID", "PAID"] } },
     ],
   };
 
-  const [totalProducts, totalOrders, totalUsers, revenueRaw] = await Promise.all([
+  const [totalProducts, totalOrders, totalUsers, revenueRaw, splitSummaryRaw] = await Promise.all([
     prisma.product.count(),
     prisma.order.count({ where: confirmedOrdersWhere }),
     prisma.user.count({ where: { isGuest: false } }),
     prisma.order.aggregate({
       _sum: { totalAmount: true },
       where: revenueOrdersWhere,
+    }),
+    prisma.order.aggregate({
+      _count: { id: true },
+      _sum: { advancePaidAmount: true, codBalanceAmount: true },
+      where: {
+        paymentMethod: "SPLIT",
+        status: { notIn: ["CANCELLED", "DELIVERED"] },
+        paymentStatus: "PARTIALLY_PAID",
+      },
     }),
   ]);
 
@@ -61,6 +72,8 @@ export default async function AdminDashboard() {
   ]);
 
   const totalRevenue = revenueRaw._sum.totalAmount || 0;
+  const activeSplitOrdersCount = splitSummaryRaw._count.id || 0;
+  const activeSplitCodDue = splitSummaryRaw._sum.codBalanceAmount || 0;
 
   return (
     <div className="space-y-8">
@@ -73,10 +86,20 @@ export default async function AdminDashboard() {
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-brand/5">
           <p className="text-sm font-medium text-text-dark/60 mb-1">Total Revenue</p>
           <p className="text-3xl font-bold text-brand-secondary">₹{totalRevenue.toFixed(2)}</p>
+          {activeSplitCodDue > 0 && (
+            <p className="text-[11px] font-semibold text-purple-700 mt-1.5">
+              Includes ₹{activeSplitCodDue.toFixed(2)} Split COD due on delivery
+            </p>
+          )}
         </div>
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-brand/5">
           <p className="text-sm font-medium text-text-dark/60 mb-1">Confirmed Orders</p>
           <p className="text-3xl font-bold text-brand-secondary">{totalOrders}</p>
+          {activeSplitOrdersCount > 0 && (
+            <p className="text-[11px] font-semibold text-purple-700 mt-1.5">
+              {activeSplitOrdersCount} active Split (20% paid · COD pending)
+            </p>
+          )}
         </div>
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-brand/5">
           <p className="text-sm font-medium text-text-dark/60 mb-1">Products</p>
@@ -139,20 +162,26 @@ export default async function AdminDashboard() {
                       <td className="p-4 hidden sm:table-cell">
                         <div className="flex flex-col gap-1 items-start">
                           <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
-                            order.paymentMethod === "COD"
+                            order.paymentMethod === "SPLIT"
+                              ? "bg-purple-100 text-purple-800 border border-purple-200"
+                              : order.paymentMethod === "COD"
                               ? "bg-amber-100 text-amber-800"
                               : "bg-blue-100 text-blue-800"
                           }`}>
-                            {order.paymentMethod}
+                            {order.paymentMethod === "SPLIT" ? "SPLIT (20% + COD)" : order.paymentMethod}
                           </span>
                           <span className={`text-[10px] font-bold ${
                             order.paymentStatus === "PAID"
                               ? "text-emerald-700"
+                              : order.paymentStatus === "PARTIALLY_PAID"
+                              ? "text-purple-700"
                               : order.paymentStatus === "CANCELLED"
                               ? "text-red-600"
                               : "text-amber-700"
                           }`}>
-                            {order.paymentStatus}
+                            {order.paymentMethod === "SPLIT" && order.paymentStatus === "PARTIALLY_PAID"
+                              ? `Paid ₹${order.advancePaidAmount.toFixed(0)} • Collect ₹${order.codBalanceAmount.toFixed(0)}`
+                              : order.paymentStatus}
                           </span>
                         </div>
                       </td>

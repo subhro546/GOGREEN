@@ -201,8 +201,10 @@ export class AdminOrderService {
       };
     }
 
-    // Case 2: Status transition validation
-    const transition = validateStatusTransition(oldStatus, targetStatus);
+    // Case 2: Status transition validation (single-order admin edits may revert accidental DELIVERED / CANCELLED)
+    const transition = validateStatusTransition(oldStatus, targetStatus, {
+      allowTerminalOverride: true,
+    });
     if (!transition.valid) {
       throw new AdminOrderError(400, transition.reason || "Invalid status transition");
     }
@@ -236,8 +238,31 @@ export class AdminOrderService {
       updateData.shippedAt = order.shippedAt || new Date();
     }
 
+    const pm = String(order.paymentMethod || "").toUpperCase();
+    const isCodOrder = pm === "COD" || Boolean(order.razorpayOrderId?.startsWith("cod_"));
+    const isSplitOrder = pm === "SPLIT";
+
+    if (targetStatus === "DELIVERED") {
+      if (isCodOrder || isSplitOrder) {
+        updateData.paymentStatus = "PAID";
+      }
+    }
+
     if (targetStatus === "CANCELLED") {
       updateData.cancellationReason = sanitizeCancellationReason(cancellationReason);
+      updateData.paymentStatus = "CANCELLED";
+    } else if (oldStatus === "CANCELLED" || oldStatus === "DELIVERED") {
+      // Restoring an order from an accidental CANCELLED or DELIVERED state
+      if (oldStatus === "CANCELLED") {
+        updateData.cancellationReason = null;
+      }
+      if (isSplitOrder) {
+        updateData.paymentStatus = targetStatus === "DELIVERED" ? "PAID" : "PARTIALLY_PAID";
+      } else if (isCodOrder) {
+        updateData.paymentStatus = targetStatus === "DELIVERED" ? "PAID" : "UNPAID";
+      } else {
+        updateData.paymentStatus = "PAID";
+      }
     }
 
     const updatedOrder = await this.store.updateOrder(order.id, updateData);
@@ -379,8 +404,16 @@ export class AdminOrderService {
           status: resolvedTargetStatus,
         };
 
+        if (resolvedTargetStatus === "DELIVERED") {
+          const pm = String(order.paymentMethod || "").toUpperCase();
+          if (pm === "COD" || pm === "SPLIT" || order.razorpayOrderId?.startsWith("cod_")) {
+            updateData.paymentStatus = "PAID";
+          }
+        }
+
         if (resolvedTargetStatus === "CANCELLED") {
           updateData.cancellationReason = sanitizeCancellationReason(params.cancellationReason);
+          updateData.paymentStatus = "CANCELLED";
         }
 
         let validatedProvider: string | undefined;

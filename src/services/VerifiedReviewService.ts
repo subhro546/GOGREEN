@@ -87,7 +87,16 @@ export function isOrderConfirmedForProduct(
   }
 
   const isCod = paymentMethod === "COD" || Boolean(order.razorpayOrderId?.startsWith("cod_"));
-  if (!isCod) {
+  const isSplit = paymentMethod === "SPLIT";
+  if (isSplit) {
+    if (paymentStatus !== "PARTIALLY_PAID" && paymentStatus !== "PAID") {
+      return false;
+    }
+    const validSplitStatuses = new Set(["PENDING", "APPROVED", "PAID", "SHIPPED", "DELIVERED"]);
+    if (!validSplitStatuses.has(status)) {
+      return false;
+    }
+  } else if (!isCod) {
     // Prepaid order MUST have verified PAID status
     if (paymentStatus !== "PAID" && status !== "PAID" && status !== "SHIPPED" && status !== "DELIVERED" && status !== "APPROVED") {
       return false;

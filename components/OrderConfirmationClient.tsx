@@ -66,9 +66,11 @@ export interface ConfirmedOrderPayload {
   id: string;
   displayId: string;
   status: string;
-  paymentMethod: "COD" | "PREPAID";
+  paymentMethod: "COD" | "PREPAID" | "SPLIT";
   paymentStatus: string;
   totalAmount: number;
+  advancePaidAmount?: number;
+  codBalanceAmount?: number;
   subtotalAmount: number;
   discount: number;
   promoDiscount: number;
@@ -229,7 +231,12 @@ export default function OrderConfirmationClient({
         orderId: confirmedOrder.id,
         attemptId: attemptId || undefined,
         razorpayOrderId: confirmedOrder.razorpayOrderId || refParam || undefined,
-        paymentMethod: confirmedOrder.paymentMethod === "COD" ? "cod" : "prepaid",
+        paymentMethod:
+          confirmedOrder.paymentMethod === "COD"
+            ? "cod"
+            : confirmedOrder.paymentMethod === "SPLIT"
+            ? "split"
+            : "prepaid",
         viewToken: opts.viewToken,
         guestToken: opts.guestToken,
         activationToken: opts.actToken,
@@ -437,6 +444,8 @@ export default function OrderConfirmationClient({
       shippingAmount: order.shippingAmount,
       shippingDiscount: order.shippingDiscount,
       codFee: order.codFee,
+      advancePaidAmount: order.advancePaidAmount,
+      codBalanceAmount: order.codBalanceAmount,
       freePlantName: order.freePlantName,
       paymentMethod: order.paymentMethod,
       paymentStatus: order.paymentStatus,
@@ -687,6 +696,11 @@ export default function OrderConfirmationClient({
                     <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-400/95 text-amber-950 text-xs font-extrabold shadow-sm">
                       <span>Cash on Delivery</span>
                     </span>
+                  ) : order.paymentMethod === "SPLIT" ? (
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-purple-200 text-purple-950 text-xs font-extrabold shadow-sm">
+                      <FaCheckCircle className="w-3.5 h-3.5 text-purple-800" />
+                      <span>Split Payment · 20% Paid</span>
+                    </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-200 text-emerald-950 text-xs font-extrabold shadow-sm">
                       <FaCheckCircle className="w-3.5 h-3.5 text-emerald-800" />
@@ -794,7 +808,7 @@ export default function OrderConfirmationClient({
                       Order Summary ({order.items.reduce((acc, i) => acc + i.quantity, 0)}{" "}
                       {order.items.reduce((acc, i) => acc + i.quantity, 0) === 1 ? "Item" : "Items"})
                     </h2>
-                    {order.razorpayPaymentId && order.paymentMethod === "PREPAID" && (
+                    {order.razorpayPaymentId && (order.paymentMethod === "PREPAID" || order.paymentMethod === "SPLIT") && (
                       <span className="text-[11px] font-mono text-text-dark/50 dark:text-gray-400">
                         Txn: {order.razorpayPaymentId}
                       </span>
@@ -960,7 +974,11 @@ export default function OrderConfirmationClient({
                     <div className="pt-2.5 mt-1 border-t border-brand/10 flex items-center justify-between">
                       <div>
                         <p className="text-sm sm:text-base font-extrabold text-text-dark dark:text-white">
-                          {order.paymentMethod === "COD" ? "Payable on Delivery" : "Total Paid"}
+                          {order.paymentMethod === "COD"
+                            ? "Payable on Delivery"
+                            : order.paymentMethod === "SPLIT"
+                            ? "Total Order Value"
+                            : "Total Paid"}
                         </p>
                         <p className="text-[11px] text-text-dark/50 dark:text-gray-400">
                           Inclusive of all taxes
@@ -970,6 +988,19 @@ export default function OrderConfirmationClient({
                         ₹{order.totalAmount.toFixed(2)}
                       </p>
                     </div>
+
+                    {order.paymentMethod === "SPLIT" && (
+                      <div className="mt-2 p-3 rounded-xl bg-purple-50/80 dark:bg-purple-950/35 border border-purple-200/80 dark:border-purple-800/60 space-y-1.5 text-xs">
+                        <div className="flex justify-between font-semibold text-emerald-800 dark:text-emerald-300">
+                          <span>Paid Online (20% Advance)</span>
+                          <span>₹{(order.advancePaidAmount || 0).toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between font-bold text-purple-950 dark:text-purple-200">
+                          <span>Balance Payable on Delivery (COD)</span>
+                          <span>₹{(order.codBalanceAmount || 0).toFixed(2)}</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Delivery Address Block */}

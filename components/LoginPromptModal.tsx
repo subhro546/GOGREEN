@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import { FaEye, FaEyeSlash, FaTimes } from "react-icons/fa";
 import GoogleAuthButton from "./GoogleAuthButton";
+import FacebookAuthButton from "./FacebookAuthButton";
 
 const EXCLUDED_PATH_PREFIXES = ["/login", "/register", "/admin", "/order-confirmation"];
 
@@ -136,7 +137,10 @@ export default function LoginPromptModal() {
           </div>
         )}
 
-        <GoogleAuthButton callbackUrl={callbackUrl} label="Continue with Google" />
+        <div className="space-y-2.5">
+          <GoogleAuthButton callbackUrl={callbackUrl} label="Continue with Google" />
+          <FacebookAuthButton callbackUrl={callbackUrl} label="Continue with Facebook" />
+        </div>
 
         <div className="relative my-5 flex items-center">
           <div className="flex-1 border-t border-gray-200 dark:border-gray-800" />

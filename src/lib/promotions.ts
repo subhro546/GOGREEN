@@ -3,8 +3,12 @@ export const FREE_PLANT_THRESHOLD = 999;
 export const AUTO_DISCOUNT_THRESHOLD = 1500;
 export const AUTO_DISCOUNT_RATE = 0.15;
 export const FRIENDS_FAMILY_DISCOUNT_RATE = 0.15;
+export const SPLIT_ADVANCE_RATE = 0.20;
+export const SPLIT_COD_DISCOUNT_RATE = 0.05;
 export const COD_FEE_AMOUNT = 49;
 export const MAX_COD_ORDER_AMOUNT = 999;
+
+export type CheckoutPaymentMode = "prepaid" | "cod" | "split";
 
 export interface CouponEvaluation {
   valid: boolean;
@@ -22,6 +26,10 @@ export interface CartPricingBreakdown {
   freePlantEligible: boolean;
   autoDiscountEligible: boolean;
   autoDiscountAmount: number;
+  splitDiscountAmount: number;
+  onlinePayableNow: number;
+  rawCodPortion: number;
+  codBalanceDue: number;
   promoDiscount: number;
   couponDiscount: number;
   appliedCouponCode: string | null;
@@ -94,35 +102,37 @@ export function evaluateCouponCode(
  * Single source of truth for cart & server-side checkout promotional pricing.
  *
  * - Shipping is always based on each product's configured shippingCharge (Prepaid does NOT waive shipping).
- * - Promotional offers (Free Plant >= ₹999, Auto 15% OFF >= ₹1,500, and promo coupons)
- *   apply EXCLUSIVELY to Prepaid ("prepaid") orders.
- * - Manual coupons DO NOT stack with the automatic 15% discount — only the better discount applies.
+ * - Full Prepaid ("prepaid"): Eligible for Free Plant >= ₹999, Auto 15% OFF >= ₹1,500, and promo coupons.
+ * - Split Payment ("split"): 20% paid online + 80% COD, with a 5% discount applied directly on the COD amount,
+ *   zero COD handling fee, and NO maximum order cap.
+ * - Pure COD ("cod"): Capped at ₹999, +₹49 COD handling fee, zero promotional discounts.
  */
 export function calculateCartPricing(params: {
   merchandiseSubtotal: number;
   rawShipping: number;
-  paymentMethod: "prepaid" | "cod";
+  paymentMethod: CheckoutPaymentMode;
   couponCode?: string | null;
 }): CartPricingBreakdown {
   const subtotalAmount = round2(Math.max(0, params.merchandiseSubtotal));
   const shippingAmount = round2(Math.max(0, params.rawShipping));
   const isPrepaid = params.paymentMethod === "prepaid";
+  const isSplit = params.paymentMethod === "split";
 
   // Prepaid does NOT automatically waive product shipping charges
   const freeDeliveryEligible = false;
   const shippingDiscount = 0;
   const netShipping = shippingAmount;
 
-  // Offer 1: Free promotional plant on Prepaid orders >= ₹999
+  // Offer 1: Free promotional plant on 100% Prepaid orders >= ₹999
   const freePlantEligible = isPrepaid && subtotalAmount >= FREE_PLANT_THRESHOLD;
 
-  // Offer 2: Automatic 15% discount on Prepaid orders >= ₹1,500
+  // Offer 2: Automatic 15% discount on 100% Prepaid orders >= ₹1,500
   const autoDiscountEligible = isPrepaid && subtotalAmount >= AUTO_DISCOUNT_THRESHOLD;
   const autoDiscountAmount = autoDiscountEligible
     ? round2(subtotalAmount * AUTO_DISCOUNT_RATE)
     : 0;
 
-  // Evaluate manual coupon compatibility (Prepaid-only; better discount only — never stack)
+  // Evaluate manual coupon compatibility (100% Prepaid-only; better discount only — never stack)
   const couponEval = evaluateCouponCode(params.couponCode, subtotalAmount);
   let promoDiscount = 0;
   let couponDiscount = 0;
@@ -130,10 +140,27 @@ export function calculateCartPricing(params: {
   let couponSupersededMessage: string | null = null;
   const couponError = couponEval.error || null;
 
-  if (!isPrepaid) {
+  let splitDiscountAmount = 0;
+  let onlinePayableNow = 0;
+  let rawCodPortion = 0;
+  let codBalanceDue = 0;
+
+  if (isSplit) {
+    const grossBeforeSplit = round2(subtotalAmount + netShipping);
+    onlinePayableNow = round2(grossBeforeSplit * SPLIT_ADVANCE_RATE);
+    rawCodPortion = round2(Math.max(0, grossBeforeSplit - onlinePayableNow));
+    splitDiscountAmount = round2(rawCodPortion * SPLIT_COD_DISCOUNT_RATE);
+    codBalanceDue = round2(Math.max(0, rawCodPortion - splitDiscountAmount));
+    promoDiscount = splitDiscountAmount;
+
     if (couponEval.valid && couponEval.code) {
       couponSupersededMessage =
-        `Coupon ${couponEval.code} (₹${couponEval.discount.toFixed(2)} off) applies to Prepaid orders only. Switch to Pay Online to redeem it.`;
+        `Coupon ${couponEval.code} applies to 100% Pay Online orders only. Split Payment automatically applies a 5% discount on your COD balance.`;
+    }
+  } else if (!isPrepaid) {
+    if (couponEval.valid && couponEval.code) {
+      couponSupersededMessage =
+        `Coupon ${couponEval.code} (₹${couponEval.discount.toFixed(2)} off) applies to 100% Pay Online (Prepaid orders only).`;
     }
   } else if (autoDiscountAmount > 0 && couponEval.valid) {
     if (autoDiscountAmount >= couponEval.discount) {
@@ -156,9 +183,19 @@ export function calculateCartPricing(params: {
 
   const totalDiscount = round2(promoDiscount + couponDiscount);
   const codFee = params.paymentMethod === "cod" ? COD_FEE_AMOUNT : 0;
-  const finalTotal = round2(
-    Math.max(0, subtotalAmount - totalDiscount + netShipping) + codFee
-  );
+  const finalTotal = isSplit
+    ? round2(onlinePayableNow + codBalanceDue)
+    : round2(Math.max(0, subtotalAmount - totalDiscount + netShipping) + codFee);
+
+  if (isPrepaid) {
+    onlinePayableNow = finalTotal;
+    rawCodPortion = 0;
+    codBalanceDue = 0;
+  } else if (params.paymentMethod === "cod") {
+    onlinePayableNow = 0;
+    rawCodPortion = finalTotal;
+    codBalanceDue = finalTotal;
+  }
 
   return {
     subtotalAmount,
@@ -169,6 +206,10 @@ export function calculateCartPricing(params: {
     freePlantEligible,
     autoDiscountEligible,
     autoDiscountAmount,
+    splitDiscountAmount,
+    onlinePayableNow,
+    rawCodPortion,
+    codBalanceDue,
     promoDiscount,
     couponDiscount,
     appliedCouponCode,

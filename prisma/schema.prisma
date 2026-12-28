@@ -76,10 +76,12 @@ model Order {
   shippingAmount     Float       @default(0)
   shippingDiscount   Float       @default(0)
   codFee             Float       @default(0)
+  advancePaidAmount  Float       @default(0)
+  codBalanceAmount   Float       @default(0)
   freePlantProductId String?
   freePlantName      String?
-  paymentMethod      String      @default("PREPAID") // COD or PREPAID
-  paymentStatus      String      @default("PAID") // UNPAID, PENDING, PAID, CANCELLED
+  paymentMethod      String      @default("PREPAID") // COD, PREPAID, or SPLIT
+  paymentStatus      String      @default("PAID") // UNPAID, PARTIALLY_PAID, PENDING, PAID, CANCELLED
   status             String      @default("PENDING") // PENDING, APPROVED, PAID, SHIPPED, DELIVERED, CANCELLED
   shippingAddress    String
   guestPhone         String?
@@ -101,7 +103,10 @@ model PaymentAttempt {
   razorpayOrderId   String   @unique
   razorpayPaymentId String?  @unique
   status            String   @default("CREATED") // CREATED, PENDING, PAID, FAILED, CANCELLED, EXPIRED
+  paymentMethod     String   @default("PREPAID") // PREPAID or SPLIT
   amount            Float
+  totalOrderAmount  Float?
+  codBalanceAmount  Float    @default(0)
   currency          String   @default("INR")
   subtotalAmount    Float
   promoDiscount     Float    @default(0)

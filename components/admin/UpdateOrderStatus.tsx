@@ -40,12 +40,21 @@ export default function UpdateOrderStatus({
   const handleUpdate = async (newStatus: string) => {
     if (newStatus === normalizedCurrent) return;
 
-    const transition = validateStatusTransition(normalizedCurrent, newStatus);
+    const transition = validateStatusTransition(normalizedCurrent, newStatus, {
+      allowTerminalOverride: true,
+    });
     if (!transition.valid) {
       const msg = transition.reason || "Invalid status transition";
       if (onError) onError(msg);
       else alert(msg);
       return;
+    }
+
+    if (isTerminal) {
+      const confirmed = window.confirm(
+        `This order is currently marked as ${normalizedCurrent}. Change status to ${newStatus}?`
+      );
+      if (!confirmed) return;
     }
 
     if (newStatus === "SHIPPED") {
@@ -100,14 +109,16 @@ export default function UpdateOrderStatus({
       <select
         value={normalizedCurrent}
         onChange={(e) => handleUpdate(e.target.value)}
-        disabled={loading || isTerminal}
-        title={isTerminal ? `Order is ${normalizedCurrent} and cannot be changed` : "Update order status"}
+        disabled={loading}
+        title={isTerminal ? `Order is ${normalizedCurrent} — select another status to revert` : "Update order status"}
         aria-label={`Order status for ${orderId}`}
         className="text-sm border border-foreground/20 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand bg-white disabled:opacity-60 disabled:cursor-not-allowed"
       >
         {ORDER_STATUSES.map((s) => {
           const isCurrent = s === normalizedCurrent;
-          const allowed = isCurrent || validateStatusTransition(normalizedCurrent, s).valid;
+          const allowed =
+            isCurrent ||
+            validateStatusTransition(normalizedCurrent, s, { allowTerminalOverride: true }).valid;
           return (
             <option key={s} value={s} disabled={!allowed}>
               {s}

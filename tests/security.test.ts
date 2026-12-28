@@ -56,6 +56,7 @@ import { calculateCartPricing } from "../src/lib/promotions";
 import cloudinaryLoader from "../src/lib/cloudinaryLoader";
 import robotsConfig from "../src/app/robots";
 import {
+  isOrderConfirmedForProduct,
   PurchaseOrderCandidate,
   ReviewEligibilityStore,
   verifyReviewPurchaseEligibility,
@@ -2020,15 +2021,23 @@ async function runTests() {
     const promosSrc = fs.readFileSync(path.join(process.cwd(), "src/lib/promotions.ts"), "utf8");
     const cartSrc = fs.readFileSync(path.join(process.cwd(), "src/app/cart/page.tsx"), "utf8");
 
-    // 1. Google OAuth
+    // 1. Google & Facebook OAuth both supported alongside email login
     assert.ok(
       authSrc.includes("GOOGLE_CLIENT_ID") && authSrc.includes("GOOGLE_CLIENT_SECRET"),
       "authOptions.ts must read GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET"
     );
-    assert.ok(loginSrc.includes("Continue with Google"), "Login page must render Continue with Google");
     assert.ok(
-      registerSrc.includes("Continue with Google"),
-      "Register page must render Continue with Google"
+      authSrc.includes("FACEBOOK_CLIENT_ID") && authSrc.includes("FACEBOOK_CLIENT_SECRET"),
+      "authOptions.ts must read FACEBOOK_CLIENT_ID and FACEBOOK_CLIENT_SECRET"
+    );
+    assert.ok(
+      loginSrc.includes("Continue with Google") && loginSrc.includes("Continue with Facebook"),
+      "Login page must render Continue with Google and Continue with Facebook"
+    );
+    assert.ok(
+      registerSrc.includes("Continue with Google") &&
+        registerSrc.includes("Continue with Facebook"),
+      "Register page must render Continue with Google and Continue with Facebook"
     );
 
     // 2. Strict ProductTabs ordering: Specification -> Delivery and Return -> Plant Care -> Disclaimer
@@ -2104,13 +2113,27 @@ async function runTests() {
       "LoginPromptModal must track SPA visit dismissal and skip auth/confirmation routes"
     );
 
-    // Indian & Bengali mixed-positive testimonials (mix of 4★ and 5★)
+    // Indian & Bengali mixed-positive testimonials (mix of 4★ and 5★, linked to real product IDs, full-card clickable)
     assert.ok(CURATED_TESTIMONIALS.length >= 6, "Must have at least 6 curated testimonials");
     const hasFourStar = CURATED_TESTIMONIALS.some((t) => t.rating === 4);
     const hasFiveStar = CURATED_TESTIMONIALS.some((t) => t.rating === 5);
     const hasBengaliKolkata = CURATED_TESTIMONIALS.some((t) => t.location.includes("Kolkata"));
+    const allHaveProductIds = CURATED_TESTIMONIALS.every(
+      (t) => typeof t.productId === "string" && t.productId.startsWith("cm")
+    );
     assert.ok(hasFourStar && hasFiveStar, "Testimonials must be a realistic mix of 4★ and 5★ reviews");
     assert.ok(hasBengaliKolkata, "Testimonials must include Bengali / Kolkata plant buyers");
+    assert.ok(allHaveProductIds, "Every curated testimonial must reference an actual catalog productId");
+
+    const testimonialUiSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/TestimonialSection.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      testimonialUiSrc.includes("productHref: `/product/") &&
+        testimonialUiSrc.includes("<Link\n              key={review.id}\n              href={review.productHref}"),
+      "Clicking any testimonial card must navigate directly to that product page"
+    );
 
     // Admin order items photo zoom lightbox
     const adminOrdersSrc = fs.readFileSync(
@@ -2121,6 +2144,190 @@ async function runTests() {
       adminOrdersSrc.includes("openImageZoom") && adminOrdersSrc.includes("Zoomed view of"),
       "Admin OrdersTable must allow clicking ordered plant photos to open a zoomed lightbox view"
     );
+  });
+
+  console.log("\n16. Split Payment (20% Online + 80% COD with 5% COD Discount & No Max Cap) Tests");
+
+  await test("SPLIT-01: Split Payment charges 20% online, applies 5% discount strictly on the 80% COD portion, and allows orders with NO maximum cap", async () => {
+    // 1. Exact ₹1,000 subtotal (0 shipping): 20% online = ₹200, 80% COD = ₹800, 5% off ₹800 = ₹40, COD due = ₹760, total = ₹960
+    const split1000 = calculateCartPricing({
+      merchandiseSubtotal: 1000,
+      rawShipping: 0,
+      paymentMethod: "split",
+    });
+    assert.strictEqual(split1000.onlinePayableNow, 200);
+    assert.strictEqual(split1000.rawCodPortion, 800);
+    assert.strictEqual(split1000.splitDiscountAmount, 40);
+    assert.strictEqual(split1000.promoDiscount, 40);
+    assert.strictEqual(split1000.codBalanceDue, 760);
+    assert.strictEqual(split1000.codFee, 0);
+    assert.strictEqual(split1000.finalTotal, 960);
+
+    // 2. High-value ₹3,500 subtotal + ₹100 shipping = ₹3,600 gross (proves NO ₹999 maximum cap!)
+    // 20% online = ₹720, 80% COD = ₹2,880, 5% off ₹2,880 = ₹144, COD due = ₹2,736, total = ₹3,456
+    const mockProductRepo = new MockProductRepository([
+      { id: "p_high", name: "Rare Bougainvillea Collection", price: 3500, stock: 5, shippingCharge: 100 },
+    ]);
+    const mockOrderRepo = new MockOrderRepository();
+    const createdAttempts: any[] = [];
+    const service = new CheckoutService(mockProductRepo, mockOrderRepo, {
+      async create(data: any) {
+        createdAttempts.push(data);
+        return { id: "att_split_1", razorpayOrderId: data.razorpayOrderId };
+      },
+    });
+
+    // Pure COD must reject ₹3,500 (> ₹999), whereas Split Payment must succeed!
+    await assert.rejects(
+      async () => {
+        await service.processCheckout("user_split", [{ id: "p_high", quantity: 1 }], "Kolkata - 700001", "cod");
+      },
+      /Cash on Delivery is only available for orders up to ₹999/
+    );
+
+    const splitRes = await service.processCheckout(
+      "user_split",
+      [{ id: "p_high", quantity: 1 }],
+      "Subhro\nPh: 9876543210\nKolkata - 700001",
+      "split"
+    );
+
+    assert.strictEqual(mockOrderRepo.createdOrders.length, 0, "Split checkout must wait for 20% Razorpay verification before creating Order");
+    assert.strictEqual(createdAttempts.length, 1);
+    assert.strictEqual(createdAttempts[0].paymentMethod, "SPLIT");
+    assert.strictEqual(createdAttempts[0].amount, 720, "Razorpay charge must be exact 20% (₹720)");
+    assert.strictEqual(createdAttempts[0].codBalanceAmount, 2736, "Remaining COD balance after 5% COD discount must be ₹2,736");
+    assert.strictEqual(createdAttempts[0].totalOrderAmount, 3456, "Effective total order value must be ₹3,456");
+    assert.strictEqual(createdAttempts[0].promoDiscount, 144, "5% discount on ₹2,880 COD portion must be ₹144");
+    assert.strictEqual(splitRes.amount, 72000, "Razorpay order amount in paise must be 72000");
+    assert.strictEqual(splitRes.paymentMethod, "split");
+  });
+
+  await test("SPLIT-02: Split Payment integrates across Invoices, Confirmation Emails, Verified Reviews, Delivery Settlement & Admin Dashboard", async () => {
+    const splitInvoiceData = {
+      id: "GGN950",
+      totalAmount: 3456,
+      subtotalAmount: 3500,
+      promoDiscount: 144,
+      couponDiscount: 0,
+      shippingAmount: 100,
+      shippingDiscount: 0,
+      codFee: 0,
+      advancePaidAmount: 720,
+      codBalanceAmount: 2736,
+      paymentMethod: "SPLIT",
+      paymentStatus: "PARTIALLY_PAID",
+      status: "PENDING",
+      shippingAddress: "Test Buyer\nKolkata - 700001",
+      createdAt: "2026-12-26T10:00:00Z",
+      items: [{ id: "item_1", price: 3500, quantity: 1, product: { name: "Rare Bougainvillea Collection" } }],
+    };
+
+    const totals = calculateInvoiceTotals(splitInvoiceData);
+    assert.strictEqual(totals.isSplit, true);
+    assert.strictEqual(totals.advancePaidAmount, 720);
+    assert.strictEqual(totals.codBalanceAmount, 2736);
+    assert.strictEqual(totals.finalAmount, 3456);
+    assert.ok(totals.paymentMethod.includes("Split Payment"));
+
+    const printed = buildPrintInvoicesDocument([splitInvoiceData]);
+    assert.ok(printed.html.includes("Paid Online (20% Advance):"));
+    assert.ok(printed.html.includes("Balance to Collect on Delivery (COD):"));
+    assert.ok(printed.html.includes("₹2736.00"));
+
+    // Confirmation email shows 20% advance & remaining COD balance
+    const email = generateOrderConfirmationEmail({
+      id: "GGN950",
+      totalAmount: 3456,
+      discount: 144,
+      shippingAmount: 100,
+      advancePaidAmount: 720,
+      codBalanceAmount: 2736,
+      paymentMethod: "SPLIT",
+      shippingAddress: "Kolkata - 700001",
+      user: { name: "Test Buyer", email: "buyer@gmail.com" },
+      items: [{ price: 3500, quantity: 1, product: { name: "Rare Bougainvillea Collection" } }],
+    });
+    assert.ok(email.html.includes("Split Payment"));
+    assert.ok(email.html.includes("₹720.00"));
+    assert.ok(email.html.includes("₹2736.00"));
+
+    // Verified purchase eligibility accepts SPLIT + PARTIALLY_PAID
+    assert.strictEqual(
+      isOrderConfirmedForProduct(
+        {
+          id: "GGN950",
+          userId: "u_split",
+          status: "PENDING",
+          paymentMethod: "SPLIT",
+          paymentStatus: "PARTIALLY_PAID",
+          razorpayOrderId: "order_spl_950",
+          guestPhone: "9876543210",
+          customerName: "Test Buyer",
+          shippingAddress: "Kolkata",
+          items: [{ productId: "p_high" }],
+        },
+        "p_high"
+      ),
+      true
+    );
+
+    // AdminOrderService marks SPLIT order paymentStatus = PAID upon DELIVERED
+    const ordersMap = new Map<string, any>([
+      [
+        "GGN950",
+        {
+          id: "GGN950",
+          status: "SHIPPED",
+          paymentMethod: "SPLIT",
+          paymentStatus: "PARTIALLY_PAID",
+          totalAmount: 3456,
+          advancePaidAmount: 720,
+          codBalanceAmount: 2736,
+          shippingAddress: "Kolkata",
+          user: { name: "Test Buyer", email: "buyer@guest.gogreen.local" },
+          items: [{ price: 3500, quantity: 1, product: { name: "Rare Bougainvillea Collection" } }],
+        },
+      ],
+    ]);
+    const adminService = new AdminOrderService({
+      async findOrderById(id) {
+        return ordersMap.get(id) || null;
+      },
+      async findOrdersByIds(ids) {
+        return ids.map((id) => ordersMap.get(id)).filter(Boolean);
+      },
+      async findOrderByAwbExcluding() {
+        return null;
+      },
+      async updateOrder(id, data) {
+        const updated = { ...ordersMap.get(id), ...data };
+        ordersMap.set(id, updated);
+        return updated;
+      },
+      async runInTransaction(fn) {
+        return fn(this);
+      },
+    });
+    const delivered = await adminService.updateSingleOrder({
+      orderId: "GGN950",
+      status: "DELIVERED",
+    });
+    assert.strictEqual(delivered.order.status, "DELIVERED");
+    assert.strictEqual(delivered.order.paymentStatus, "PAID");
+
+    // Admin Dashboard & OrdersTable include SPLIT badges and Collect COD amounts
+    const adminDashboardSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/app/admin/dashboard/page.tsx"),
+      "utf8"
+    );
+    const adminOrdersTableSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/admin/OrdersTable.tsx"),
+      "utf8"
+    );
+    assert.ok(adminDashboardSrc.includes('paymentMethod: "SPLIT"'));
+    assert.ok(adminOrdersTableSrc.includes("SPLIT (20% + COD)"));
+    assert.ok(adminOrdersTableSrc.includes("Balance to Collect on Delivery (COD)"));
   });
 
   console.log("\n==================================================");

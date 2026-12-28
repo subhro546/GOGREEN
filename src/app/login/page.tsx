@@ -8,6 +8,7 @@ import { FaEye, FaEyeSlash } from "react-icons/fa";
 import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
 import GoogleAuthButton from "../../../components/GoogleAuthButton";
+import FacebookAuthButton from "../../../components/FacebookAuthButton";
 
 function LoginForm() {
   const router = useRouter();
@@ -50,9 +51,9 @@ function LoginForm() {
   const displayError =
     error ||
     (oauthError === "OAuthSignin" || oauthError === "OAuthCallback"
-      ? "Google sign-in could not be completed. Please try again or use email login."
+      ? "Social sign-in could not be completed. Please try again or use email login."
       : oauthError === "AccessDenied"
-      ? "Google sign-in was cancelled or your Google account email is not verified."
+      ? "Sign-in was cancelled or your account did not share a confirmed email address."
       : "");
 
   return (
@@ -78,8 +79,11 @@ function LoginForm() {
         </div>
       )}
 
-      {/* Google OAuth CTA */}
-      <GoogleAuthButton callbackUrl={callbackUrl} label="Continue with Google" />
+      {/* Social OAuth CTAs */}
+      <div className="space-y-2.5">
+        <GoogleAuthButton callbackUrl={callbackUrl} label="Continue with Google" />
+        <FacebookAuthButton callbackUrl={callbackUrl} label="Continue with Facebook" />
+      </div>
 
       <div className="relative my-6 flex items-center">
         <div className="flex-1 border-t border-gray-200 dark:border-gray-800" />

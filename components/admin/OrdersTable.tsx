@@ -78,6 +78,8 @@ interface Order {
   shippingAmount?: number;
   shippingDiscount?: number;
   codFee?: number;
+  advancePaidAmount?: number;
+  codBalanceAmount?: number;
   freePlantProductId?: string | null;
   freePlantName?: string | null;
   paymentMethod?: string;
@@ -214,6 +216,7 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
   // Filter & Pagination states
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [paymentFilter, setPaymentFilter] = useState<string>("ALL");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -264,18 +267,33 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
       if (statusFilter !== "ALL" && order.status.toUpperCase() !== statusFilter) {
         return false;
       }
+      if (paymentFilter !== "ALL") {
+        const pm =
+          order.paymentMethod?.toUpperCase() === "SPLIT"
+            ? "SPLIT"
+            : order.paymentMethod?.toUpperCase() === "COD" ||
+              order.razorpayOrderId?.startsWith("cod_")
+            ? "COD"
+            : "PREPAID";
+        if (pm !== paymentFilter) {
+          return false;
+        }
+      }
       if (!query) return true;
       const displayId = formatDisplayOrderId(order.id).toLowerCase();
       return (
         displayId.includes(query) ||
         order.id.toLowerCase().includes(query) ||
+        (order.customerName || "").toLowerCase().includes(query) ||
         (order.user.name || "").toLowerCase().includes(query) ||
         order.user.email.toLowerCase().includes(query) ||
+        (order.guestPhone || "").toLowerCase().includes(query) ||
+        (order.paymentMethod || "").toLowerCase().includes(query) ||
         (order.awbNumber || "").toLowerCase().includes(query) ||
         (order.shippingProvider || "").toLowerCase().includes(query)
       );
     });
-  }, [orders, searchQuery, statusFilter]);
+  }, [orders, searchQuery, statusFilter, paymentFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredOrders.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -581,6 +599,27 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
             </select>
 
             <select
+              value={paymentFilter}
+              onChange={(e) => {
+                setPaymentFilter(e.target.value);
+                setCurrentPage(1);
+              }}
+              aria-label="Filter orders by payment method"
+              className="px-3 py-2 rounded-xl border border-text-dark/15 text-xs font-semibold bg-white"
+            >
+              <option value="ALL">All Payments ({orders.length})</option>
+              <option value="PREPAID">
+                Prepaid ({orders.filter((o) => o.paymentMethod?.toUpperCase() === "PREPAID" && !o.razorpayOrderId?.startsWith("cod_")).length})
+              </option>
+              <option value="SPLIT">
+                Split 20% + COD ({orders.filter((o) => o.paymentMethod?.toUpperCase() === "SPLIT").length})
+              </option>
+              <option value="COD">
+                COD ({orders.filter((o) => o.paymentMethod?.toUpperCase() === "COD" || o.razorpayOrderId?.startsWith("cod_")).length})
+              </option>
+            </select>
+
+            <select
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value));
@@ -851,12 +890,16 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                         </h4>
                         <span
                           className={`px-1.5 py-0.5 text-[9px] font-black rounded ${
-                            order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
+                            order.paymentMethod === "SPLIT"
+                              ? "bg-purple-100 text-purple-800 border border-purple-200"
+                              : order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
                               ? "bg-amber-100 text-amber-800 border border-amber-200"
                               : "bg-blue-100 text-blue-800 border border-blue-200"
                           }`}
                         >
-                          {order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
+                          {order.paymentMethod === "SPLIT"
+                            ? "SPLIT (20% + COD)"
+                            : order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
                             ? "COD"
                             : "PREPAID"}
                         </span>
@@ -864,12 +907,18 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                           className={`px-1.5 py-0.5 text-[9px] font-black rounded ${
                             (order.paymentStatus || "").toUpperCase() === "PAID"
                               ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                              : (order.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID"
+                              ? "bg-purple-50 text-purple-800 border border-purple-200"
                               : (order.paymentStatus || "").toUpperCase() === "CANCELLED"
                               ? "bg-red-100 text-red-700 border border-red-200"
                               : "bg-yellow-100 text-yellow-800 border border-yellow-200"
                           }`}
                         >
-                          {order.paymentStatus || (order.razorpayOrderId?.startsWith("cod_") ? "UNPAID" : "PAID")}
+                          {order.paymentMethod === "SPLIT" &&
+                          (order.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID"
+                            ? "20% PAID • COD DUE"
+                            : order.paymentStatus ||
+                              (order.razorpayOrderId?.startsWith("cod_") ? "UNPAID" : "PAID")}
                         </span>
                         {order.shippingProvider && order.awbNumber && (
                           <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-mono">
@@ -905,10 +954,17 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                       {order.status}
                     </span>
 
-                    {/* Total amount */}
-                    <span className="font-bold text-sm sm:text-base text-brand-secondary min-w-[80px] text-right">
-                      ₹{order.totalAmount.toFixed(2)}
-                    </span>
+                    {/* Total amount (+ Split breakdown badge if Split Payment) */}
+                    <div className="min-w-[95px] text-right">
+                      <span className="font-bold text-sm sm:text-base text-brand-secondary block">
+                        ₹{order.totalAmount.toFixed(2)}
+                      </span>
+                      {order.paymentMethod === "SPLIT" && (
+                        <span className="text-[10px] font-bold text-purple-800 block leading-tight">
+                          Collect COD: ₹{(order.codBalanceAmount || 0).toFixed(2)}
+                        </span>
+                      )}
+                    </div>
 
                     {/* Inline update action dropdown */}
                     <div onClick={(e) => e.stopPropagation()} className="shrink-0">
@@ -1241,7 +1297,11 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                         <div className="flex flex-wrap justify-between gap-2 text-xs text-text-dark/60 pb-2 border-b border-brand/5">
                           <p>
                             <strong>Payment Info:</strong>{" "}
-                            {order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
+                            {order.paymentMethod === "SPLIT"
+                              ? `Split Payment — 20% Online Verified${
+                                  order.razorpayPaymentId ? ` (${order.razorpayPaymentId})` : ""
+                                }`
+                              : order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
                               ? `COD (${order.paymentStatus || "UNPAID"})`
                               : order.razorpayPaymentId
                               ? `Razorpay ${order.paymentStatus || "PAID"} (${order.razorpayPaymentId})`
@@ -1267,8 +1327,16 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                             </span>
                           </div>
                           {(order.promoDiscount || 0) > 0 && (
-                            <div className="flex justify-between text-emerald-700 font-semibold">
-                              <span>Promotional Discount (Auto 15%)</span>
+                            <div
+                              className={`flex justify-between font-semibold ${
+                                order.paymentMethod === "SPLIT" ? "text-purple-700" : "text-emerald-700"
+                              }`}
+                            >
+                              <span>
+                                {order.paymentMethod === "SPLIT"
+                                  ? "Split Payment Discount (5% on COD portion)"
+                                  : "Promotional Discount (Auto 15%)"}
+                              </span>
                               <span>- ₹{(order.promoDiscount || 0).toFixed(2)}</span>
                             </div>
                           )}
@@ -1312,6 +1380,23 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
                           <span>Final Order Value ({order.paymentStatus || "PAID"}):</span>
                           <span className="text-brand-secondary">₹{order.totalAmount.toFixed(2)}</span>
                         </div>
+
+                        {order.paymentMethod === "SPLIT" && (
+                          <div className="p-3.5 rounded-xl bg-purple-50 border border-purple-200 space-y-1.5 text-xs">
+                            <div className="flex justify-between items-center text-emerald-800 font-bold">
+                              <span>20% Advance Paid Online (Razorpay Verified)</span>
+                              <span>₹{(order.advancePaidAmount || 0).toFixed(2)}</span>
+                            </div>
+                            <div className="flex justify-between items-center text-purple-950 font-extrabold text-sm pt-1 border-t border-purple-200/70">
+                              <span>
+                                {order.status.toUpperCase() === "DELIVERED"
+                                  ? "COD Balance Collected on Delivery"
+                                  : "Balance to Collect on Delivery (COD)"}
+                              </span>
+                              <span>₹{(order.codBalanceAmount || 0).toFixed(2)}</span>
+                            </div>
+                          </div>
+                        )}
                         <div className="pt-3 border-t border-brand/10 flex justify-end">
                           <button
                             type="button"
@@ -1361,8 +1446,11 @@ export default function OrdersTable({ initialOrders }: { initialOrders: Order[] 
       <ShippingDetailsModal
         isOpen={!!shipmentModalOrder}
         orderId={shipmentModalOrder?.id || ""}
-        customerName={shipmentModalOrder?.user?.name}
+        customerName={shipmentModalOrder?.customerName || shipmentModalOrder?.user?.name}
         currentStatus={shipmentModalOrder?.status || "PENDING"}
+        paymentMethod={shipmentModalOrder?.paymentMethod}
+        advancePaidAmount={shipmentModalOrder?.advancePaidAmount}
+        codBalanceAmount={shipmentModalOrder?.codBalanceAmount}
         initialProvider={shipmentModalOrder?.shippingProvider}
         initialAwb={shipmentModalOrder?.awbNumber}
         onClose={() => setShipmentModalOrder(null)}

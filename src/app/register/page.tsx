@@ -6,6 +6,7 @@ import Link from "next/link";
 import Navbar from "../../../components/Navbar";
 import Footer from "../../../components/Footer";
 import GoogleAuthButton from "../../../components/GoogleAuthButton";
+import FacebookAuthButton from "../../../components/FacebookAuthButton";
 import { FaUser, FaMapMarkerAlt, FaSpinner } from "react-icons/fa";
 
 interface AddressFormState {
@@ -152,9 +153,10 @@ function RegisterForm() {
         </div>
       )}
 
-      {/* Instant Google Sign-Up Option */}
-      <div className="max-w-md mx-auto">
+      {/* Instant Social Sign-Up Options */}
+      <div className="max-w-md mx-auto space-y-2.5">
         <GoogleAuthButton callbackUrl={callbackUrl} label="Continue with Google" />
+        <FacebookAuthButton callbackUrl={callbackUrl} label="Continue with Facebook" />
       </div>
 
       <div className="relative my-6 flex items-center">

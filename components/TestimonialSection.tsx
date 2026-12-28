@@ -24,19 +24,32 @@ function getInitials(name: string): string {
 export default async function TestimonialSection() {
   // Fetch top-rated reviews from DB and blend with curated Indian/Bengali customer testimonials
   let dbTestimonials: DisplayTestimonial[] = [];
+  const existingProductsById = new Map<string, { id: string; name: string }>();
+
   try {
-    const topReviews = await prisma.review.findMany({
-      where: {
-        rating: { gte: 4 },
-        comment: { not: '' },
-      },
-      include: {
-        user: { select: { name: true } },
-        product: { select: { name: true, id: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 6,
-    });
+    const curatedIds = CURATED_TESTIMONIALS.map((item) => item.productId);
+    const [topReviews, matchedProducts] = await Promise.all([
+      prisma.review.findMany({
+        where: {
+          rating: { gte: 4 },
+          comment: { not: '' },
+        },
+        include: {
+          user: { select: { name: true } },
+          product: { select: { name: true, id: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+      }),
+      prisma.product.findMany({
+        where: { id: { in: curatedIds } },
+        select: { id: true, name: true },
+      }),
+    ]);
+
+    for (const p of matchedProducts) {
+      existingProductsById.set(p.id, p);
+    }
 
     dbTestimonials = topReviews.map((review) => ({
       id: review.id,
@@ -48,19 +61,22 @@ export default async function TestimonialSection() {
       verifiedPurchase: review.verifiedPurchase !== false,
     }));
   } catch {
-    // Gracefully fall back to curated testimonials if DB query fails
+    // Gracefully fall back to curated testimonials with their real catalog productIds
   }
 
-  const curatedMapped: DisplayTestimonial[] = CURATED_TESTIMONIALS.map((item) => ({
-    id: item.id,
-    reviewerName: item.reviewerName,
-    location: item.location,
-    rating: item.rating,
-    comment: item.comment,
-    plantName: item.plantName,
-    productHref: '/shop',
-    verifiedPurchase: item.verifiedPurchase,
-  }));
+  const curatedMapped: DisplayTestimonial[] = CURATED_TESTIMONIALS.map((item) => {
+    const liveProduct = existingProductsById.get(item.productId);
+    return {
+      id: item.id,
+      reviewerName: item.reviewerName,
+      location: item.location,
+      rating: item.rating,
+      comment: item.comment,
+      plantName: liveProduct ? liveProduct.name : item.plantName,
+      productHref: `/product/${liveProduct ? liveProduct.id : item.productId}`,
+      verifiedPurchase: item.verifiedPurchase,
+    };
+  });
 
   const testimonials: DisplayTestimonial[] = [...dbTestimonials, ...curatedMapped].slice(0, 6);
 
@@ -96,11 +112,13 @@ export default async function TestimonialSection() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
           {testimonials.map((review) => (
-            <div
+            <Link
               key={review.id}
-              className="bg-white dark:bg-[#101c14] rounded-3xl p-8 shadow-sm hover:shadow-xl transition-all duration-300 border border-brand/5 dark:border-emerald-900/50 relative flex flex-col h-full group hover:-translate-y-1"
+              href={review.productHref}
+              aria-label={`Read review by ${review.reviewerName} and view ${review.plantName}`}
+              className="bg-white dark:bg-[#101c14] rounded-3xl p-8 shadow-sm hover:shadow-xl transition-all duration-300 border border-brand/5 dark:border-emerald-900/50 hover:border-brand-secondary/35 dark:hover:border-emerald-600/60 relative flex flex-col h-full group hover:-translate-y-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-secondary cursor-pointer"
             >
-              <FaQuoteLeft className="absolute top-6 right-6 text-3xl text-brand-hero dark:text-emerald-900/50 group-hover:text-brand-hero/70 transition-colors" />
+              <FaQuoteLeft className="absolute top-6 right-6 text-3xl text-brand-hero dark:text-emerald-900/50 group-hover:text-brand-secondary/20 transition-colors" />
 
               <div className="flex items-center gap-2 mb-5">
                 <div className="flex gap-1" aria-label={`${review.rating} out of 5 stars`}>
@@ -123,7 +141,7 @@ export default async function TestimonialSection() {
                   >
                     {getInitials(review.reviewerName)}
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="font-bold text-brand-dark dark:text-white text-sm">
                         {review.reviewerName}
@@ -139,16 +157,13 @@ export default async function TestimonialSection() {
                         {review.location}
                       </p>
                     )}
-                    <Link
-                      href={review.productHref}
-                      className="text-xs font-semibold text-brand-secondary dark:text-emerald-400 hover:underline transition-colors line-clamp-1 mt-0.5 block"
-                    >
-                      Plant: {review.plantName}
-                    </Link>
+                    <p className="text-xs font-semibold text-brand-secondary dark:text-emerald-400 group-hover:underline transition-colors line-clamp-1 mt-0.5">
+                      Plant: {review.plantName} →
+                    </p>
                   </div>
                 </div>
               </div>
-            </div>
+            </Link>
           ))}
         </div>
       </div>

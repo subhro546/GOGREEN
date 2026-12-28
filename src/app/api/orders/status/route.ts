@@ -46,6 +46,8 @@ interface OrderWithRelations {
   shippingAmount: number;
   shippingDiscount: number;
   codFee: number;
+  advancePaidAmount: number;
+  codBalanceAmount: number;
   freePlantProductId: string | null;
   freePlantName: string | null;
   paymentMethod: string;
@@ -93,9 +95,11 @@ function serializeConfirmedOrder(order: OrderWithRelations) {
       ? order.subtotalAmount
       : computedMerchSubtotal;
 
+  const methodUpper = (order.paymentMethod || "").toUpperCase();
+  const isSplit = methodUpper === "SPLIT";
   const isCod =
-    order.paymentMethod?.toUpperCase() === "COD" ||
-    Boolean(order.razorpayOrderId?.startsWith("cod_"));
+    !isSplit &&
+    (methodUpper === "COD" || Boolean(order.razorpayOrderId?.startsWith("cod_")));
 
   const rawEmail = order.user?.email || null;
   const cleanEmail =
@@ -105,9 +109,21 @@ function serializeConfirmedOrder(order: OrderWithRelations) {
     id: order.id,
     displayId: formatDisplayOrderId(order.id),
     status: order.status,
-    paymentMethod: isCod ? "COD" : "PREPAID",
+    paymentMethod: isSplit ? "SPLIT" : isCod ? "COD" : "PREPAID",
     paymentStatus: order.paymentStatus,
     totalAmount: order.totalAmount,
+    advancePaidAmount:
+      typeof order.advancePaidAmount === "number" && order.advancePaidAmount > 0
+        ? order.advancePaidAmount
+        : isCod
+        ? 0
+        : order.totalAmount,
+    codBalanceAmount:
+      typeof order.codBalanceAmount === "number" && order.codBalanceAmount > 0
+        ? order.codBalanceAmount
+        : isCod
+        ? order.totalAmount
+        : 0,
     subtotalAmount,
     discount: order.discount,
     promoDiscount: order.promoDiscount,

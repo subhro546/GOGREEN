@@ -21,6 +21,8 @@ export interface InvoiceOrderData {
   shippingAmount?: number | null;
   shippingDiscount?: number | null;
   codFee?: number | null;
+  advancePaidAmount?: number | null;
+  codBalanceAmount?: number | null;
   freePlantName?: string | null;
   paymentMethod?: string | null;
   paymentStatus?: string | null;
@@ -48,7 +50,10 @@ export interface InvoiceTotals {
   codFee: number;
   taxAmount: number;
   finalAmount: number;
+  advancePaidAmount: number;
+  codBalanceAmount: number;
   isCod: boolean;
+  isSplit: boolean;
   paymentMethod: string;
   paymentStatus: string;
 }
@@ -111,9 +116,11 @@ export function validateOrderForInvoice(order: InvoiceOrderData): {
  * Computes invoice breakdown using the exact checkout pricing logic without duplicating charges.
  */
 export function calculateInvoiceTotals(order: InvoiceOrderData): InvoiceTotals {
+  const methodUpper = (order.paymentMethod || "").toUpperCase();
+  const isSplit = methodUpper === "SPLIT";
   const isCod =
-    order.paymentMethod?.toUpperCase() === "COD" ||
-    Boolean(order.razorpayOrderId?.startsWith("cod_"));
+    !isSplit &&
+    (methodUpper === "COD" || Boolean(order.razorpayOrderId?.startsWith("cod_")));
 
   const computedSubtotal = round2(
     order.items
@@ -151,17 +158,48 @@ export function calculateInvoiceTotals(order: InvoiceOrderData): InvoiceTotals {
   const taxAmount = 0;
 
   const statusUpper = (order.status || "PENDING").trim().toUpperCase();
-  const paymentMethod = isCod ? "Cash on Delivery (COD)" : "Prepaid Online (Razorpay)";
+  const paymentMethod = isSplit
+    ? "Split Payment (20% Online + COD)"
+    : isCod
+    ? "Cash on Delivery (COD)"
+    : "Prepaid Online (Razorpay)";
+
+  const advancePaidAmount = isSplit
+    ? round2(Math.max(0, order.advancePaidAmount || 0))
+    : isCod
+    ? 0
+    : finalAmount;
+  const codBalanceAmount = isSplit
+    ? round2(Math.max(0, order.codBalanceAmount ?? Math.max(0, finalAmount - advancePaidAmount)))
+    : isCod
+    ? finalAmount
+    : 0;
 
   let paymentStatus = "Pending";
   if (order.paymentStatus) {
     const ps = order.paymentStatus.trim().toUpperCase();
-    if (ps === "PAID") paymentStatus = isCod ? "Paid (Collected on Delivery)" : "Paid";
-    else if (ps === "UNPAID" || ps === "PENDING") paymentStatus = isCod ? "Pending (Pay on Delivery)" : "Pending Verification";
-    else if (ps === "CANCELLED") paymentStatus = isCod ? "Cancelled" : "Cancelled / Refund Initiated";
-    else paymentStatus = order.paymentStatus;
+    if (ps === "PAID") {
+      paymentStatus = isSplit
+        ? "Paid (20% Online + COD Collected)"
+        : isCod
+        ? "Paid (Collected on Delivery)"
+        : "Paid";
+    } else if (ps === "PARTIALLY_PAID") {
+      paymentStatus = `20% Paid Online (₹${advancePaidAmount.toFixed(2)}) • Balance COD: ₹${codBalanceAmount.toFixed(2)}`;
+    } else if (ps === "UNPAID" || ps === "PENDING") {
+      paymentStatus = isCod ? "Pending (Pay on Delivery)" : "Pending Verification";
+    } else if (ps === "CANCELLED") {
+      paymentStatus = isCod ? "Cancelled" : "Cancelled / Refund Initiated";
+    } else {
+      paymentStatus = order.paymentStatus;
+    }
   } else if (statusUpper === "CANCELLED") {
     paymentStatus = isCod ? "Cancelled" : "Cancelled / Refund Initiated";
+  } else if (isSplit) {
+    paymentStatus =
+      statusUpper === "DELIVERED"
+        ? "Paid (20% Online + COD Collected)"
+        : `20% Paid Online (₹${advancePaidAmount.toFixed(2)}) • Balance COD: ₹${codBalanceAmount.toFixed(2)}`;
   } else if (isCod) {
     paymentStatus = statusUpper === "DELIVERED" ? "Paid (Collected on Delivery)" : "Pending (Pay on Delivery)";
   } else {
@@ -179,7 +217,10 @@ export function calculateInvoiceTotals(order: InvoiceOrderData): InvoiceTotals {
     codFee,
     taxAmount,
     finalAmount,
+    advancePaidAmount,
+    codBalanceAmount,
     isCod,
+    isSplit,
     paymentMethod,
     paymentStatus,
   };
@@ -387,9 +428,32 @@ ${escapeInvoiceHtml(addressBody)}</div>
               <td class="value">₹${totals.taxAmount.toFixed(2)}</td>
             </tr>
             <tr class="total-row">
-              <td class="label">${totals.isCod && order.status.toUpperCase() !== "DELIVERED" ? "Amount Payable:" : "Final Amount Paid:"}</td>
+              <td class="label">${
+                totals.isSplit
+                  ? "Total Order Value:"
+                  : totals.isCod && order.status.toUpperCase() !== "DELIVERED"
+                  ? "Amount Payable:"
+                  : "Final Amount Paid:"
+              }</td>
               <td class="value">₹${totals.finalAmount.toFixed(2)}</td>
             </tr>
+            ${
+              totals.isSplit
+                ? `
+            <tr>
+              <td class="label" style="color: #065f46; font-weight: bold;">Paid Online (20% Advance):</td>
+              <td class="value" style="color: #065f46; font-weight: bold;">₹${totals.advancePaidAmount.toFixed(2)}</td>
+            </tr>
+            <tr>
+              <td class="label" style="color: #7c2d12; font-weight: bold;">${
+                order.status.toUpperCase() === "DELIVERED"
+                  ? "Collected on Delivery (COD):"
+                  : "Balance to Collect on Delivery (COD):"
+              }</td>
+              <td class="value" style="color: #7c2d12; font-weight: bold;">₹${totals.codBalanceAmount.toFixed(2)}</td>
+            </tr>`
+                : ""
+            }
           </table>
           <div style="clear: both;"></div>
         </div>

@@ -8,12 +8,13 @@ export default async function AdminOrders() {
   // Opportunistically mark abandoned expired payment attempts (never touches confirmed orders)
   await cleanupExpiredPaymentAttempts().catch(() => {});
 
-  // Only show confirmed COD orders and paid/historical prepaid orders; never unpaid prepaid attempts
+  // Only show confirmed COD orders, verified Split orders (20% online paid), and paid/historical prepaid orders; never unpaid attempts
   const orders = await prisma.order.findMany({
     where: {
       OR: [
         { paymentMethod: "COD" },
         { paymentMethod: "PREPAID", paymentStatus: { in: ["PAID", "CANCELLED"] } },
+        { paymentMethod: "SPLIT", paymentStatus: { in: ["PARTIALLY_PAID", "PAID", "CANCELLED"] } },
       ],
     },
     orderBy: { createdAt: "desc" },
@@ -43,7 +44,7 @@ export default async function AdminOrders() {
       <div>
         <h1 className="text-3xl font-bold text-brand-secondary">Orders</h1>
         <p className="text-text-dark/60 mt-1">
-          Manage confirmed COD and paid prepaid customer orders and shipments.
+          Manage confirmed Prepaid, Split Payment (20% Online + COD), and Cash on Delivery orders.
         </p>
       </div>
 

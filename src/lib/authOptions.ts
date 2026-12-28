@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
+import FacebookProvider from "next-auth/providers/facebook";
 import { prisma } from "./prisma";
 import bcrypt from "bcryptjs";
 
@@ -13,6 +14,13 @@ export function buildAuthOptions(): NextAuthOptions {
     !googleClientId.startsWith("PASTE_") &&
     !googleClientSecret.startsWith("PASTE_");
 
+  const facebookClientId = (process.env.FACEBOOK_CLIENT_ID || "").trim();
+  const facebookClientSecret = (process.env.FACEBOOK_CLIENT_SECRET || "").trim();
+  const hasFacebookOAuth =
+    Boolean(facebookClientId && facebookClientSecret) &&
+    !facebookClientId.startsWith("PASTE_") &&
+    !facebookClientSecret.startsWith("PASTE_");
+
   return {
     providers: [
       ...(hasGoogleOAuth
@@ -23,6 +31,19 @@ export function buildAuthOptions(): NextAuthOptions {
               authorization: {
                 params: {
                   prompt: "select_account",
+                },
+              },
+            }),
+          ]
+        : []),
+      ...(hasFacebookOAuth
+        ? [
+            FacebookProvider({
+              clientId: facebookClientId,
+              clientSecret: facebookClientSecret,
+              authorization: {
+                params: {
+                  scope: "public_profile,email",
                 },
               },
             }),
@@ -65,13 +86,16 @@ export function buildAuthOptions(): NextAuthOptions {
     ],
     callbacks: {
       async signIn({ user, account, profile }) {
-        if (account?.provider === "google") {
-          const googleProfile = profile as
+        if (account?.provider === "google" || account?.provider === "facebook") {
+          const oauthProfile = profile as
             | { email?: string; email_verified?: boolean; name?: string }
             | undefined;
 
-          const rawEmail = user.email || googleProfile?.email;
-          if (!rawEmail || googleProfile?.email_verified === false) {
+          const rawEmail = user.email || oauthProfile?.email;
+          if (!rawEmail) {
+            return false;
+          }
+          if (account.provider === "google" && oauthProfile?.email_verified === false) {
             return false;
           }
 
@@ -80,7 +104,7 @@ export function buildAuthOptions(): NextAuthOptions {
             return false;
           }
 
-          const displayName = (user.name || googleProfile?.name || email.split("@")[0]).trim();
+          const displayName = (user.name || oauthProfile?.name || email.split("@")[0]).trim();
 
           const existingUser = await prisma.user.findUnique({
             where: { email },
@@ -129,7 +153,11 @@ export function buildAuthOptions(): NextAuthOptions {
         }
 
         // Defensive lookup if OAuth callback populated email before user.id attached
-        if (account?.provider === "google" && token.email && (!token.id || !token.role)) {
+        if (
+          (account?.provider === "google" || account?.provider === "facebook") &&
+          token.email &&
+          (!token.id || !token.role)
+        ) {
           const dbUser = await prisma.user.findUnique({
             where: { email: String(token.email).toLowerCase().trim() },
             select: { id: true, role: true, name: true },

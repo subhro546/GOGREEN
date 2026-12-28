@@ -12,7 +12,7 @@ export interface OrderConfirmationSessionContext {
   orderId?: string;
   attemptId?: string;
   razorpayOrderId?: string;
-  paymentMethod?: "cod" | "prepaid";
+  paymentMethod?: "cod" | "prepaid" | "split";
   viewToken?: string;
   guestToken?: string;
   activationToken?: string;

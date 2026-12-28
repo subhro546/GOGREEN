@@ -225,6 +225,10 @@ export interface OrderNotificationData {
   id: string;
   totalAmount: number;
   discount?: number;
+  shippingAmount?: number;
+  advancePaidAmount?: number;
+  codBalanceAmount?: number;
+  paymentMethod?: string;
   status?: string;
   razorpayOrderId?: string | null;
   shippingProvider?: string | null;
@@ -375,15 +379,28 @@ export function formatOrderNumber(orderId: string): string {
  */
 export function generateOrderConfirmationEmail(order: OrderNotificationData) {
   const orderIdShort = formatOrderNumber(order.id);
-  const isCod = order.razorpayOrderId?.startsWith("cod_");
-  const paymentMethodLabel = isCod ? "Cash on Delivery (COD)" : "Prepaid Online (Razorpay Verified)";
+  const methodUpper = (order.paymentMethod || "").toUpperCase();
+  const isSplit = methodUpper === "SPLIT";
+  const isCod = !isSplit && (methodUpper === "COD" || Boolean(order.razorpayOrderId?.startsWith("cod_")));
+  const paymentMethodLabel = isSplit
+    ? "Split Payment (20% Paid Online + Balance on Delivery)"
+    : isCod
+    ? "Cash on Delivery (COD)"
+    : "Prepaid Online (Razorpay Verified)";
   const customerName = order.user?.name || "Valued Customer";
   const items = order.items || [];
 
   const itemsSubtotal = items.reduce((acc, it) => acc + it.price * it.quantity, 0);
   const discountAmount = order.discount && order.discount > 0 ? order.discount : 0;
+  const shippingAmount = order.shippingAmount && order.shippingAmount > 0 ? order.shippingAmount : 0;
   const codFee = isCod ? 49 : 0;
   const grandTotal = order.totalAmount;
+  const advancePaid = isSplit ? order.advancePaidAmount || 0 : isCod ? 0 : grandTotal;
+  const codBalanceDue = isSplit
+    ? order.codBalanceAmount ?? Math.max(0, grandTotal - advancePaid)
+    : isCod
+    ? grandTotal
+    : 0;
 
   const subject = `🌿 Order Confirmed! #${orderIdShort} — GoGreen Nursery`;
 
@@ -467,7 +484,13 @@ export function generateOrderConfirmationEmail(order: OrderNotificationData) {
                 </tr>
                 <tr>
                   <td style="padding: 6px 0; color: #6b7280;">Order Status:</td>
-                  <td style="padding: 6px 0; color: #047857; font-weight: 700;">${isCod ? "PENDING (Pay On Delivery)" : "PAID (Verified)"}</td>
+                  <td style="padding: 6px 0; color: #047857; font-weight: 700;">${
+                    isSplit
+                      ? `20% ADVANCE PAID (₹${advancePaid.toFixed(2)}) • COD DUE: ₹${codBalanceDue.toFixed(2)}`
+                      : isCod
+                      ? "PENDING (Pay On Delivery)"
+                      : "PAID (Verified)"
+                  }</td>
                 </tr>
               </table>
 
@@ -496,7 +519,7 @@ export function generateOrderConfirmationEmail(order: OrderNotificationData) {
                 ${
                   discountAmount > 0
                     ? `<tr>
-                        <td style="padding: 4px 0; color: #059669;">Coupon Discount:</td>
+                        <td style="padding: 4px 0; color: #059669;">${isSplit ? "Split Payment Discount (5% on COD):" : "Discount:"}</td>
                         <td style="padding: 4px 0; text-align: right; color: #059669; font-weight: 600;">-₹${discountAmount.toFixed(2)}</td>
                       </tr>`
                     : ""
@@ -511,12 +534,26 @@ export function generateOrderConfirmationEmail(order: OrderNotificationData) {
                 }
                 <tr>
                   <td style="padding: 4px 0; color: #6b7280;">Shipping:</td>
-                  <td style="padding: 4px 0; text-align: right; color: #059669; font-weight: 600;">Free</td>
+                  <td style="padding: 4px 0; text-align: right; color: #059669; font-weight: 600;">${
+                    shippingAmount > 0 ? `₹${shippingAmount.toFixed(2)}` : "Free"
+                  }</td>
                 </tr>
                 <tr style="border-top: 2px solid #e5e7eb;">
-                  <td style="padding: 10px 0 0 0; font-size: 16px; font-weight: 700; color: #111827;">Total Amount:</td>
+                  <td style="padding: 10px 0 0 0; font-size: 16px; font-weight: 700; color: #111827;">Total Order Value:</td>
                   <td style="padding: 10px 0 0 0; text-align: right; font-size: 18px; font-weight: 700; color: #1b4332;">₹${grandTotal.toFixed(2)}</td>
                 </tr>
+                ${
+                  isSplit
+                    ? `<tr>
+                        <td style="padding: 6px 0 0 0; color: #047857; font-weight: 600;">Paid Online (20% Advance):</td>
+                        <td style="padding: 6px 0 0 0; text-align: right; color: #047857; font-weight: 700;">₹${advancePaid.toFixed(2)}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 4px 0 0 0; color: #9a3412; font-weight: 600;">Balance Payable on Delivery (COD):</td>
+                        <td style="padding: 4px 0 0 0; text-align: right; color: #9a3412; font-weight: 700;">₹${codBalanceDue.toFixed(2)}</td>
+                      </tr>`
+                    : ""
+                }
               </table>
 
               <!-- Shipping Address Box -->
@@ -570,15 +607,21 @@ ORDER DETAILS
 --------------------------------------------------
 Order ID: #${orderIdShort}
 Payment Method: ${paymentMethodLabel}
-Status: ${isCod ? "PENDING (Pay on delivery)" : "PAID (Verified)"}
+Status: ${
+    isSplit
+      ? `20% ADVANCE PAID (₹${advancePaid.toFixed(2)}) | Balance COD: ₹${codBalanceDue.toFixed(2)}`
+      : isCod
+      ? "PENDING (Pay on delivery)"
+      : "PAID (Verified)"
+  }
 
 ITEMS ORDERED:
 ${itemsTextList || "Item details recorded in order"}
 
 --------------------------------------------------
 Subtotal: ₹${itemsSubtotal.toFixed(2)}
-${discountAmount > 0 ? `Coupon Discount: -₹${discountAmount.toFixed(2)}\n` : ""}${isCod ? `COD Fee: ₹${codFee.toFixed(2)}\n` : ""}Shipping: Free
-TOTAL AMOUNT: ₹${grandTotal.toFixed(2)}
+${discountAmount > 0 ? `${isSplit ? "Split Discount (5% on COD)" : "Discount"}: -₹${discountAmount.toFixed(2)}\n` : ""}${isCod ? `COD Fee: ₹${codFee.toFixed(2)}\n` : ""}Shipping: ${shippingAmount > 0 ? `₹${shippingAmount.toFixed(2)}` : "Free"}
+TOTAL AMOUNT: ₹${grandTotal.toFixed(2)}${isSplit ? `\nPaid Online (20%): ₹${advancePaid.toFixed(2)}\nBalance Payable on Delivery (COD): ₹${codBalanceDue.toFixed(2)}` : ""}
 --------------------------------------------------
 
 DELIVERY ADDRESS:
@@ -875,8 +918,14 @@ export async function notifyOrderPlacement(order: OrderNotificationData): Promis
       items,
     };
 
-    const isCod = order.razorpayOrderId?.startsWith("cod_");
-    const paymentMethodText = isCod ? "Cash on Delivery (COD)" : "Prepaid Online (Verified)";
+    const methodUpper = (order.paymentMethod || "").toUpperCase();
+    const isSplit = methodUpper === "SPLIT";
+    const isCod = !isSplit && (methodUpper === "COD" || Boolean(order.razorpayOrderId?.startsWith("cod_")));
+    const paymentMethodText = isSplit
+      ? `Split Payment (Paid Online: ₹${(order.advancePaidAmount || 0).toFixed(2)} | Collect COD: ₹${(order.codBalanceAmount || 0).toFixed(2)})`
+      : isCod
+      ? "Cash on Delivery (COD)"
+      : "Prepaid Online (Verified)";
     const totalFormatted = enrichedOrder.totalAmount.toFixed(2);
 
     const emailContent = generateOrderConfirmationEmail(enrichedOrder);

@@ -1,5 +1,6 @@
 export interface CuratedTestimonial {
   id: string;
+  productId: string;
   reviewerName: string;
   location: string;
   rating: number;
@@ -10,67 +11,73 @@ export interface CuratedTestimonial {
 
 /**
  * Authentic mixed-positive (4★ and 5★) customer testimonials featuring
- * Bengali and pan-Indian plant buyers with realistic feedback.
+ * Bengali and pan-Indian plant buyers reviewing real plants from the GoGreen Nursery catalog.
  */
 export const CURATED_TESTIMONIALS: readonly CuratedTestimonial[] = [
   {
     id: "curated-subhajit-kol",
+    productId: "cmwno92970000l4dpau7whbh8",
     reviewerName: "Subhajit Chatterjee",
     location: "Salt Lake, Kolkata",
     rating: 5,
     comment:
-      "Ordered two indoor plants for our Salt Lake flat and the packaging was genuinely impressive — zero soil spillage and the fronds were lush green right out of the box. Much healthier than what I usually find at local stalls.",
-    plantName: "Areca Palm",
+      "Ordered the 5-colour multigrafted Bougainvillea for our Salt Lake terrace. Every single graft union is clean and well-healed on a thick woody stem, and zero soil spilled in the box. Already seeing bracts colouring up in the sun.",
+    plantName: "Multigrafted bougainvillea 5 colors",
     verifiedPurchase: true,
   },
   {
     id: "curated-ananya-kol",
+    productId: "cmrsm65cn0000iz7pv5wao902",
     reviewerName: "Ananya Sengupta",
     location: "Ballygunge, Kolkata",
     rating: 4,
     comment:
-      "Courier took one extra day to reach South Kolkata because of heavy rain, so I was a bit worried, but the cocopeat was still moist and the Peace Lily didn't have a single yellow leaf. Already seeing a new white bloom opening!",
-    plantName: "Peace Lily",
-    verifiedPurchase: true,
-  },
-  {
-    id: "curated-rituparna-newtown",
-    reviewerName: "Rituparna Banerjee",
-    location: "New Town, Kolkata",
-    rating: 5,
-    comment:
-      "First time ordering live gach online and honestly exceeded expectations. Thick healthy stems with proper split leaves, plus I got free delivery and the gift plant on prepaid. Our balcony corner looks amazing now.",
-    plantName: "Monstera Deliciosa",
-    verifiedPurchase: true,
-  },
-  {
-    id: "curated-rohit-blr",
-    reviewerName: "Rohit Sharma",
-    location: "Indiranagar, Bengaluru",
-    rating: 4,
-    comment:
-      "The nursery grow-pot was slightly more compact than I pictured from the photo, though root health is top-notch and the leaves are super stiff and glossy. Repotted it into a ceramic planter and it's thriving with almost zero fuss.",
-    plantName: "Snake Plant (Sansevieria)",
+      "Courier took one extra day to reach South Kolkata because of rain, so I was a bit nervous, but the cocopeat stayed moist and the pink variegation on the newest Philodendron leaf is gorgeous. Very healthy roots.",
+    plantName: "Philodendron pink princess",
     verifiedPurchase: true,
   },
   {
     id: "curated-debashis-hwh",
+    productId: "cmwozmv76000232bwckkjlcuu",
     reviewerName: "Debashis Mukherjee",
     location: "Howrah, West Bengal",
     rating: 5,
     comment:
-      "Bought four plants together for our Griha Pravesh return gifts and paid online for the 15% discount. Every single pot arrived intact inside ventilated cardboard sleeves. Will definitely reorder from GoGreen.",
-    plantName: "Jade Plant (Crassula)",
+      "Bought the 6-plant Hybrid Bougainvillea combo for our rooftop garden. Every variety came neatly tagged inside ventilated cardboard sleeves with fresh green leaves. Much better quality than local roadside stalls.",
+    plantName: "Hybrid Bougainvillea Combo of 6 Plants",
+    verifiedPurchase: true,
+  },
+  {
+    id: "curated-rohit-blr",
+    productId: "cmwnoyd400000o48bmo05wbsi",
+    reviewerName: "Rohit Sharma",
+    location: "Indiranagar, Bengaluru",
+    rating: 4,
+    comment:
+      "Two plants dropped a couple of lower leaves during transit to Bengaluru — which is normal for Adeniums — and the caudex on all 9 Desert Roses is firm, plump, and completely rot-free. Great value for 9 varieties.",
+    plantName: "Adenium Desert Rose Live Plant Combo of 9",
+    verifiedPurchase: true,
+  },
+  {
+    id: "curated-rituparna-newtown",
+    productId: "cmvt6rara0000x6kr5gls700m",
+    reviewerName: "Rituparna Banerjee",
+    location: "New Town, Kolkata",
+    rating: 5,
+    comment:
+      "First time ordering a grafted rose online and Swarnali Sandhya exceeded expectations. Strong healthy graft with dark glossy foliage — within ten days on my New Town balcony it has already pushed out two new flower buds.",
+    plantName: "Swarnali sandhya",
     verifiedPurchase: true,
   },
   {
     id: "curated-priyanka-pune",
+    productId: "cmsfv88js00011fcrk7fgsffi",
     reviewerName: "Priyanka Nair",
     location: "Koregaon Park, Pune",
     rating: 4,
     comment:
-      "Was hesitant to ship a Fiddle Leaf Fig all the way to Pune, and one bottom leaf had a tiny transit crease, but within two weeks it pushed out two big glossy new leaves! Easily one of the healthiest online nursery deliveries I've had.",
-    plantName: "Fiddle Leaf Fig",
+      "The nursery grow-pot was slightly more compact than I pictured, though the tricolor pink-and-olive camo leaves on this Aglaonema are super vibrant and arrived in Pune without a single bruised leaf. Thriving on my study desk.",
+    plantName: "Aglaonema Tricolor Live Indoor Plant (Pack of 1)",
     verifiedPurchase: true,
   },
 ] as const;

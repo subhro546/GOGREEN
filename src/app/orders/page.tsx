@@ -76,11 +76,17 @@ export default async function OrdersPage() {
                       <div>
                         <p className="text-xs text-text-dark/50 font-medium">PAYMENT</p>
                         <span className={`inline-block mt-0.5 text-xs font-black px-2 py-0.5 rounded ${
-                          order.razorpayOrderId?.startsWith("cod_") 
-                            ? "bg-amber-100 text-amber-800 border border-amber-200" 
+                          order.paymentMethod === "SPLIT"
+                            ? "bg-purple-100 text-purple-800 border border-purple-200"
+                            : order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
+                            ? "bg-amber-100 text-amber-800 border border-amber-200"
                             : "bg-blue-100 text-blue-800 border border-blue-200"
                         }`}>
-                          {order.razorpayOrderId?.startsWith("cod_") ? "COD" : "PREPAID"}
+                          {order.paymentMethod === "SPLIT"
+                            ? "SPLIT (20% PAID)"
+                            : order.paymentMethod === "COD" || order.razorpayOrderId?.startsWith("cod_")
+                            ? "COD"
+                            : "PREPAID"}
                         </span>
                       </div>
                       <div>
@@ -233,10 +239,17 @@ export default async function OrdersPage() {
                   )}
 
                   {/* Order Footer */}
-                  <div className="px-6 py-4 border-t border-brand/5 flex justify-between items-center">
-                    <p className="text-sm text-text-dark/60">
-                      {order.items.length} item{order.items.length > 1 ? "s" : ""}
-                    </p>
+                  <div className="px-6 py-4 border-t border-brand/5 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
+                    <div className="space-y-0.5">
+                      <p className="text-sm text-text-dark/60">
+                        {order.items.length} item{order.items.length > 1 ? "s" : ""}
+                      </p>
+                      {order.paymentMethod === "SPLIT" && (
+                        <p className="text-xs font-semibold text-purple-800">
+                          Paid Online (20%): ₹{(order.advancePaidAmount || 0).toFixed(2)} · Balance on Delivery: ₹{(order.codBalanceAmount || 0).toFixed(2)}
+                        </p>
+                      )}
+                    </div>
                     <p className="text-xl font-bold text-brand-secondary">
                       Total: ₹{order.totalAmount.toFixed(2)}
                     </p>

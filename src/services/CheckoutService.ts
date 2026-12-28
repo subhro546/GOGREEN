@@ -13,6 +13,7 @@ import Razorpay from "razorpay";
 
 export const MIN_PREPAID_ORDER_AMOUNT = 449;
 export const MIN_COD_ORDER_AMOUNT = 349;
+export const MIN_SPLIT_ORDER_AMOUNT = 349;
 export { MAX_COD_ORDER_AMOUNT };
 export const MAX_ACTIVE_COD_ORDERS_PER_PHONE = 2;
 const PAYMENT_ATTEMPT_TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -34,7 +35,10 @@ export interface PaymentAttemptCreateData {
   userId: string;
   razorpayOrderId: string;
   status: string;
+  paymentMethod?: string;
   amount: number;
+  totalOrderAmount?: number | null;
+  codBalanceAmount?: number;
   currency: string;
   subtotalAmount: number;
   promoDiscount: number;
@@ -138,7 +142,7 @@ export class CheckoutService {
     }
 
     const cleanMethod = paymentMethod?.toLowerCase()?.trim();
-    if (cleanMethod !== "prepaid" && cleanMethod !== "cod") {
+    if (cleanMethod !== "prepaid" && cleanMethod !== "cod" && cleanMethod !== "split") {
       throw new Error("Invalid payment method selected");
     }
 
@@ -174,9 +178,10 @@ export class CheckoutService {
         throw new Error("Product not found");
       }
 
-      if (cleanMethod === "cod" && product.sellWithCod === false) {
+      if ((cleanMethod === "cod" || cleanMethod === "split") && product.sellWithCod === false) {
+        const label = cleanMethod === "split" ? "Split Payment" : "Cash on Delivery";
         throw new Error(
-          `Cash on Delivery is not available for "${product.name}". Please pay online via UPI/Cards.`
+          `${label} is not available for "${product.name}". Please pay 100% online via UPI/Cards.`
         );
       }
 
@@ -212,7 +217,11 @@ export class CheckoutService {
       throw new Error(`Minimum purchase amount for Cash on Delivery orders is ₹${MIN_COD_ORDER_AMOUNT}.`);
     }
 
-    // Single source of truth for promotional pricing (free delivery, auto 15%, better-discount coupon rule)
+    if (cleanMethod === "split" && totalItemsSubtotal < MIN_SPLIT_ORDER_AMOUNT) {
+      throw new Error(`Minimum purchase amount for Split Payment orders is ₹${MIN_SPLIT_ORDER_AMOUNT}.`);
+    }
+
+    // Single source of truth for promotional pricing (prepaid offers, split 20%/80% + 5% COD discount, COD fee)
     const pricing = calculateCartPricing({
       merchandiseSubtotal: totalItemsSubtotal,
       rawShipping: totalShipping,
@@ -220,6 +229,7 @@ export class CheckoutService {
       couponCode,
     });
 
+    // Note: Only pure 100% COD has a ₹999 maximum cap; Split Payment has NO maximum cap.
     if (cleanMethod === "cod" && totalItemsSubtotal > MAX_COD_ORDER_AMOUNT) {
       throw new Error(`Cash on Delivery is only available for orders up to ₹${MAX_COD_ORDER_AMOUNT}.`);
     }
@@ -255,22 +265,26 @@ export class CheckoutService {
     // ── COD FLOW: Creates a confirmed Order immediately (paymentMethod=COD, paymentStatus=UNPAID) ──
     if (cleanMethod === "cod") {
       const order = await prisma.$transaction(async (tx) => {
+        const currentProducts = await tx.product.findMany({
+          where: { id: { in: verifiedProducts.map((vp) => vp.id) } },
+          select: { id: true, stock: true, name: true },
+        });
+        const stockById = new Map(currentProducts.map((p) => [p.id, p]));
         for (const vp of verifiedProducts) {
-          const current = await tx.product.findUnique({
-            where: { id: vp.id },
-            select: { stock: true, name: true },
-          });
+          const current = stockById.get(vp.id);
           if (!current || current.stock < vp.quantity) {
             throw new Error(`Insufficient stock for "${vp.name}". Please update your cart.`);
           }
         }
 
-        for (const vp of verifiedProducts) {
-          await tx.product.update({
-            where: { id: vp.id },
-            data: { stock: { decrement: vp.quantity } },
-          });
-        }
+        await Promise.all(
+          verifiedProducts.map((vp) =>
+            tx.product.update({
+              where: { id: vp.id },
+              data: { stock: { decrement: vp.quantity } },
+            })
+          )
+        );
 
         let finalFreePlant = awardedFreePlant;
         if (finalFreePlant) {
@@ -321,6 +335,8 @@ export class CheckoutService {
             shippingAmount: pricing.shippingAmount,
             shippingDiscount: pricing.shippingDiscount,
             codFee: pricing.codFee,
+            advancePaidAmount: 0,
+            codBalanceAmount: totalAmount,
             freePlantProductId: finalFreePlant?.id || null,
             freePlantName: finalFreePlant?.name || null,
             paymentMethod: "COD",
@@ -341,7 +357,7 @@ export class CheckoutService {
         });
 
         return createdOrder;
-      });
+      }, { maxWait: 10000, timeout: 30000 });
 
       try {
         const existingAddress = await prisma.address.findFirst({
@@ -386,15 +402,19 @@ export class CheckoutService {
       };
     }
 
-    // ── PREPAID FLOW: Create Razorpay order & PaymentAttempt ONLY (NO confirmed Order yet!) ──
+    // ── PREPAID & SPLIT FLOW: Create Razorpay order & PaymentAttempt ONLY (NO confirmed Order yet!) ──
+    const isSplit = cleanMethod === "split";
+    const onlineChargeAmount = isSplit ? pricing.onlinePayableNow : totalAmount;
+    const codBalanceAmount = isSplit ? pricing.codBalanceDue : 0;
+
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
     const isMock = !keyId || !keySecret || keySecret.startsWith("PASTE_");
     const isProd = process.env.NODE_ENV === "production";
 
-    const amount = Math.round(totalAmount * 100);
+    const amount = Math.round(onlineChargeAmount * 100);
     const currency = "INR";
-    const receiptRef = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const receiptRef = `${isSplit ? "spl" : "att"}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     let razorpayOrderId = "";
 
     if (!isMock) {
@@ -435,7 +455,10 @@ export class CheckoutService {
       userId,
       razorpayOrderId,
       status: "CREATED",
-      amount: totalAmount,
+      paymentMethod: isSplit ? "SPLIT" : "PREPAID",
+      amount: onlineChargeAmount,
+      totalOrderAmount: totalAmount,
+      codBalanceAmount,
       currency,
       subtotalAmount: pricing.subtotalAmount,
       promoDiscount: pricing.promoDiscount,
@@ -459,11 +482,13 @@ export class CheckoutService {
       attemptId: attempt.id,
       currency,
       amount,
+      onlinePayableNow: onlineChargeAmount,
+      codBalanceDue: codBalanceAmount,
       totalAmount,
       pricing,
       freePlant: awardedFreePlant,
       isMock,
-      paymentMethod: "prepaid",
+      paymentMethod: cleanMethod,
     };
   }
 }
